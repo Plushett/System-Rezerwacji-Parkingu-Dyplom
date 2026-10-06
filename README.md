@@ -1,0 +1,1 @@
+Witam oto początek mojego repo z inżynierki
