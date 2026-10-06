@@ -49,13 +49,13 @@ class AuthService:
         caches the access token in memory, and notifies the user on Slack.
 
         Args:
-            request: The Flask request object from the OAuth2 callback route.
+            request: The FastAPI request object from the OAuth2 callback route.
 
         Returns:
             str: A message telling the user they can close the browser window,
             or an error message with status 400 if the state is invalid.
         """
-        state = request.args.get("state")
+        state = request.query_params.get("state")
         stored = self._flows.get(state)
         if not stored:
             return VOCABULARY["invalid_state"], 400
@@ -64,7 +64,7 @@ class AuthService:
         user_id = stored["user_id"]
         channel_id = stored["channel_id"]
 
-        flow.fetch_token(authorization_response=request.url)
+        flow.fetch_token(authorization_response=str(request.url))
         creds = flow.credentials
 
         token_path = conf.get_token_path(user_id)

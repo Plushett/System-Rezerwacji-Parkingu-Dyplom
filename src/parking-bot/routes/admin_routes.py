@@ -1,122 +1,125 @@
 from datetime import date, datetime, time, timedelta
 
-from config.settings import PL_TZ, TEMPLATE_PATH
-from flask import Blueprint, redirect, render_template, request, url_for, jsonify
+from fastapi import APIRouter, Query, Request
+from fastapi.responses import JSONResponse
+
+from config.settings import PL_TZ
 from services.calendar_service import CalendarService
 
-admin_bp = Blueprint("admin", __name__)
+
+router = APIRouter()
 
 
-def create_admin_blueprint(calendar_service: CalendarService):
-    @admin_bp.route('/api/availability')
-    def availability():
-        user_id = request.args.get('user_id')
-        date_str = request.args.get('date')  # format YYYY-MM-DD
-        start_hour = request.args.get('start_hour', '08')
-        end_hour = request.args.get('end_hour', '16')
+def _service(request: Request, calendar_service: CalendarService | None) -> CalendarService:
+    if calendar_service is not None:
+        return calendar_service
+    return request.app.state.calendar_service
 
+
+def create_admin_router(calendar_service: CalendarService | None = None) -> APIRouter:
+    @router.get("/api/availability")
+    async def availability(
+        request: Request,
+        user_id: str | None = Query(default=None),
+        date_str: str | None = Query(alias="date", default=None),
+        start_hour: str = Query(default="08"),
+        end_hour: str = Query(default="16"),
+    ):
+        service = _service(request, calendar_service)
         if not user_id or not date_str:
-            return jsonify({'error': 'Brak user_id lub date'}), 400
+            return JSONResponse({"error": "Brak user_id lub date"}, status_code=400)
 
         try:
-            calendar_service._get_calendar_service(user_id)
+            service._get_calendar_service(user_id)
         except PermissionError:
-            return jsonify({'error': 'Brak autoryzacji'}), 403
+            return JSONResponse({"error": "Brak autoryzacji"}, status_code=403)
 
         day = date.fromisoformat(date_str)
-        time_start = time(int(start_hour))
-        time_end = time(int(end_hour))
-
-        free_spots = calendar_service.list_available_spots(
+        free_spots = service.list_available_spots(
             user_id=user_id,
             date=day,
-            time_start=time_start,
-            time_end=time_end,
+            time_start=time(int(start_hour)),
+            time_end=time(int(end_hour)),
         )
         free_ids = {spot["id"] for spot in free_spots}
-
-        all_spots = calendar_service.list_parking_spots()
         spots_with_status = [
             {**spot, "occupied": spot["id"] not in free_ids}
-            for spot in all_spots
+            for spot in service.list_parking_spots()
         ]
-        return jsonify(spots_with_status)
+        return JSONResponse(spots_with_status)
 
-    @admin_bp.route('/api/spots')
-    def get_spots():
-        config = calendar_service._load_parking_config()
-        return jsonify(config.get('spots', []))
+    @router.get("/api/spots")
+    async def get_spots(request: Request):
+        service = _service(request, calendar_service)
+        config = service._load_parking_config()
+        return JSONResponse(config.get("spots", []))
 
-    @admin_bp.route('/api/events')
-    def get_events():
-        user_id = request.args.get('user_id')
+    @router.get("/api/events")
+    async def get_events(
+        request: Request,
+        user_id: str | None = Query(default=None),
+    ):
+        service = _service(request, calendar_service)
         if not user_id:
-            return jsonify({'error': 'Brak user_id'}), 400
+            return JSONResponse({"error": "Brak user_id"}, status_code=400)
 
-        reservations = calendar_service.get_admin_events(user_id)
-        for r in reservations:
-            r.pop('raw_datetime', None)  # nie jest JSON-serializable
-        return jsonify(reservations)
+        reservations = service.get_admin_events(user_id)
+        for reservation in reservations:
+            reservation.pop("raw_datetime", None)
+        return JSONResponse(reservations)
 
-    @admin_bp.route('/api/book', methods=['POST'])
-    def book():
-        user_id = request.args.get('user_id')
+    @router.post("/api/book")
+    async def book(request: Request, user_id: str | None = Query(default=None)):
+        service = _service(request, calendar_service)
         if not user_id:
-            return jsonify({'error': 'Brak user_id'}), 400
+            return JSONResponse({"error": "Brak user_id"}, status_code=400)
 
-        data = request.get_json()
+        data = await request.json()
         if not data:
-            return jsonify({'error': 'Brak danych'}), 400
+            return JSONResponse({"error": "Brak danych"}, status_code=400)
 
-        employee_name = data.get('employee_name')
-        spot_id       = data.get('spot_id')
-        start_time    = data.get('start_time')
-        end_time      = data.get('end_time')
-
+        employee_name = data.get("employee_name")
+        spot_id = data.get("spot_id")
+        start_time = data.get("start_time")
+        end_time = data.get("end_time")
         if not all([employee_name, spot_id, start_time]):
-            return jsonify({'error': 'Brakuje wymaganych pól'}), 400
+            return JSONResponse({"error": "Brakuje wymaganych pól"}, status_code=400)
 
         if not end_time:
             start_dt = datetime.fromisoformat(start_time)
             end_time = (start_dt + timedelta(hours=8)).isoformat()
 
-        # Dodaj strefę czasową jeśli brak
-        if not start_time.endswith('+00:00') and '+' not in start_time[10:]:
+        if not start_time.endswith("+00:00") and "+" not in start_time[10:]:
             start_time = datetime.fromisoformat(start_time).replace(tzinfo=PL_TZ)
-        if not end_time.endswith('+00:00') and '+' not in end_time[10:]:
+        if not end_time.endswith("+00:00") and "+" not in end_time[10:]:
             end_time = datetime.fromisoformat(end_time).replace(tzinfo=PL_TZ)
 
-        service = calendar_service._get_calendar_service(user_id)
-        if not service:
-            return jsonify({'error': f'Użytkownik {user_id} nie ma tokenu'}), 403
-        
-        print(start_time, end_time, user_id, employee_name, spot_id)
-
         try:
-            event = calendar_service.create_reservation(
+            event = service.create_reservation(
                 user_id=user_id,
                 start=start_time,
                 end=end_time,
                 attendees=(employee_name, "empty_test@test.com"),
-                spot = spot_id,
-                source="Reception"
+                spot=spot_id,
+                source="Reception",
             )
-            return jsonify({'status': 'ok', 'event_id': event.get('id')})
-        except Exception as e:
-            return jsonify({'error': str(e)}), 500
+            return JSONResponse({"status": "ok", "event_id": event.get("id")})
+        except Exception as error:
+            return JSONResponse({"error": str(error)}, status_code=500)
 
-    @admin_bp.route('/api/delete/<event_id>', methods=['DELETE'])
-    def delete_event(event_id):
-        user_id = request.args.get('user_id')
+    @router.delete("/api/delete/{event_id}")
+    async def delete_event(
+        request: Request,
+        event_id: str,
+        user_id: str | None = Query(default=None),
+    ):
+        service = _service(request, calendar_service)
         if not user_id:
-            return jsonify({'error': 'Brak user_id'}), 400
+            return JSONResponse({"error": "Brak user_id"}, status_code=400)
 
-        success = calendar_service.cancel_reservation(
-            user_id=user_id,
-            event_id=event_id
-        )
+        success = service.cancel_reservation(user_id=user_id, event_id=event_id)
         if success:
-            return jsonify({'status': 'ok'})
-        return jsonify({'error': 'Nie udało się usunąć'}), 500
+            return JSONResponse({"status": "ok"})
+        return JSONResponse({"error": "Nie udało się usunąć"}, status_code=500)
 
-    return admin_bp
+    return router

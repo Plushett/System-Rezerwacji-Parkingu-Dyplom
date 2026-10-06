@@ -1,48 +1,32 @@
-from flask import Blueprint, redirect, request
+from fastapi import APIRouter, Query, Request
+from fastapi.responses import RedirectResponse, Response
+
 from services.auth_service import AuthService
 
-auth_bp = Blueprint("auth", __name__)
+
+router = APIRouter()
 
 
-def create_auth_blueprint(auth_service: AuthService):
-    """Create and return the Flask blueprint for OAuth2 authorization routes.
+def create_auth_router(auth_service: AuthService | None = None) -> APIRouter:
+    """Create FastAPI routes for the Google OAuth2 authorization flow."""
 
-    Registers two routes: one that starts the Google OAuth2 flow for a given
-    Slack user, and one that handles the redirect callback from Google after
-    the user grants access.
+    @router.get("/auth")
+    async def auth(
+        request: Request,
+        user_id: str | None = Query(default=None),
+        channel_id: str | None = Query(default=None),
+    ):
+        service = auth_service or request.app.state.auth_service
+        authorization_url = service.start_auth(user_id, channel_id)
+        return RedirectResponse(authorization_url, status_code=302)
 
-    Args:
-        auth_service (AuthService): The auth service used to manage the OAuth flow.
+    @router.get("/oauth2callback")
+    async def oauth2callback(request: Request):
+        service = auth_service or request.app.state.auth_service
+        callback_result = service.handle_callback(request)
+        if isinstance(callback_result, tuple):
+            body, status_code = callback_result
+            return Response(content=body, status_code=status_code)
+        return Response(content=callback_result, media_type="text/html")
 
-    Returns:
-        Blueprint: A Flask blueprint with ``/auth`` and ``/oauth2callback`` routes registered.
-    """
-
-    @auth_bp.route("/auth")
-    def auth():
-        """Redirect the user to the Google OAuth2 authorization page.
-
-        Reads ``user_id`` and ``channel_id`` from query parameters, starts
-        the OAuth flow, and redirects the user to Google's consent screen.
-
-        Returns:
-            Response: A redirect response to the Google authorization URL.
-        """
-        user_id = request.args.get("user_id")
-        channel_id = request.args.get("channel_id")
-        return redirect(auth_service.start_auth(user_id, channel_id))
-
-    @auth_bp.route("/oauth2callback")
-    def oauth2callback():
-        """Handle the OAuth2 callback from Google after the user grants access.
-
-        Passes the incoming request to the auth service which exchanges the
-        authorization code for tokens and notifies the user on Slack.
-
-        Returns:
-            str: A message telling the user they can close the browser window,
-            or an error response if the OAuth state is invalid.
-        """
-        return auth_service.handle_callback(request)
-
-    return auth_bp
+    return router
