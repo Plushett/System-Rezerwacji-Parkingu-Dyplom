@@ -66,3 +66,5 @@ uritemplate==4.2.0
 urllib3==2.7.0
 uvicorn==0.54.0
 wheel==0.47.0
+supabase==1.0.0
+botbuilder==0.1.0

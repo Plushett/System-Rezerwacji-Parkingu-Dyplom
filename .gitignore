@@ -1,0 +1,12 @@
+# Pliki z poufnymi danymi i zmiennymi środowiskowymi
+.env
+.env.local
+
+# Środowisko wirtualne Pythona
+venv/
+env/
+__pycache__/
+
+# Logi i pliki tymczasowe
+*.log
+.pytest_cache/
