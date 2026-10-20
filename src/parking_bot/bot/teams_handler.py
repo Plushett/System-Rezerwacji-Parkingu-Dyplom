@@ -41,7 +41,6 @@ class TeamsMessageHandler:
         return dt.strftime("%A %d.%m").capitalize()
 
     def _assemble_params(self, params: dict) -> dict:
-        """Pomocnicza metoda do oczyszczania i składania parametrów z parsera."""
         cleaned = {}
         for k, v in params.items():
             if isinstance(v, tuple):
@@ -60,14 +59,54 @@ class TeamsMessageHandler:
             if not text or activity.from_property.role == "bot":
                 return
 
-            user_metadata = {
-                "user_name": activity.from_property.name,
-                "user_email": getattr(activity.from_property, "email", None),
-            }
+            user_name = activity.from_property.name or "Użytkownik"
+            user_email = getattr(activity.from_property, "email", None)
 
+            # --- INTERCEPTOR AUTORYZACJI I REJESTRACJI ---
             session = self.sessions.get(user_id)
 
-            # 1. Brak sesji
+            # Jeśli użytkownik jest w trakcie rejestracji (oczekujemy na email lub rolę)
+            if session and session.intent_type == "register_user":
+                await self._handle_registration_flow(turn_context, user_id, user_name, text, session)
+                return
+
+            # Sprawdzenie w AuthService, czy użytkownik istnieje w bazie
+            if not self.auth_service.is_user_registered(user_id):
+                self.logger.info(f"[{user_id}] Użytkownik nieurejestrowany — rozpoczynam proces rejestracji.")
+                
+                # Jeśli mamy email z Teams, zapisujemy go w sesji i od razu pytamy o rolę
+                # Jeśli nie mamy (np. w emulatorze), najpierw pytamy o email
+                initial_step = "awaiting_email" if not user_email else "awaiting_role"
+                collected = {"email": user_email} if user_email else {}
+
+                self.sessions[user_id] = Session(
+                    intent_type="register_user",
+                    collected_params=collected,
+                    pending_param=initial_step,
+                    required_params=[initial_step],
+                    created_at=datetime.now(tz=PL_TZ)
+                )
+
+                if initial_step == "awaiting_email":
+                    await turn_context.send_activity(
+                        "👋 Cześć! Wygląda na to, że korzystasz z systemu po raz pierwszy.\n"
+                        "Podaj swój adres e-mail (np. w domenie Politechniki Wrocławskiej):"
+                    )
+                else:
+                    await turn_context.send_activity(
+                        f"👋 Cześć {user_name}! Wygląda na to, że korzystasz z systemu po raz pierwszy.\n"
+                        "Powiedz mi, jaką pełnisz rolę na uczelni?\n"
+                        "Wpisz jedną z opcji: **student**, **phd** (doktorant) lub **staff** (pracownik):"
+                    )
+                return
+            # ---------------------------------------------
+
+            user_metadata = {
+                "user_name": user_name,
+                "user_email": self.auth_service.get_user(user_id).get("email"),
+            }
+
+            # 1. Brak sesji (standardowe przetwarzanie)
             if not session:
                 self.logger.info(f"[{user_id}] brak sesji — parsowanie: '{text}'")
                 intent = prs.parse(text=text, reference_date=datetime.now(tz=PL_TZ).date())
@@ -176,6 +215,66 @@ class TeamsMessageHandler:
             )
             self.logger.exception(f"[{user_id}] Błąd podczas przetwarzania wiadomości w Teams: {e}")
 
+    async def _handle_registration_flow(self, turn_context: TurnContext, user_id: str, user_name: str, text: str, session: Session):
+        """Obsługuje konwersacyjny proces rejestracji nowego użytkownika (fallback maila + rola)."""
+        text = text.strip().lower()
+        
+        if session.pending_param == "awaiting_email":
+            # Walidacja formatu oraz domeny PWr
+            if "@" not in text or not (text.endswith("@pwr.edu.pl") or text.endswith(".pwr.edu.pl")):
+                await turn_context.send_activity(
+                    "⚠️ Adres e-mail musi należeć do domeny Politechniki Wrocławskiej "
+                    "(`pwr.edu.pl` lub `student.pwr.edu.pl`). Podaj poprawny e-mail uczelniany:"
+                )
+                return
+            
+            session.collected_params["email"] = text
+            session.pending_param = "awaiting_role"
+            session.required_params = ["awaiting_role"]
+            
+            await turn_context.send_activity(
+                f"Dzięki! Zapisałem e-mail: **{text}**.\n"
+                "Teraz powiedz mi, jaką pełnisz rolę na uczelni?\n"
+                "Wpisz jedną z opcji: **student**, **phd** (doktorant) lub **staff** (pracownik):"
+            )
+            return
+
+        elif session.pending_param == "awaiting_role":
+            role_map = {
+                "student": "student",
+                "doktorant": "phd",
+                "doktoranci": "phd",
+                "phd": "phd",
+                "pracownik": "staff",
+                "pracownicy": "staff",
+                "staff": "staff"
+            }
+            
+            normalized_role = role_map.get(text.lower())
+            if not normalized_role:
+                await turn_context.send_activity("⚠️ Nie rozpoznaję takiej roli. Wybierz spośród: **student**, **phd** (doktorant) lub **staff** (pracownik).")
+                return
+
+            email = session.collected_params.get("email")
+            
+            # Zapisujemy użytkownika w bazie przez AuthService
+            success = self.auth_service.register_user(
+                user_id=user_id,
+                email=email,
+                name=user_name,
+                role=normalized_role
+            )
+
+            if success:
+                del self.sessions[user_id]
+                await turn_context.send_activity(
+                    f"✅ **Rejestracja zakończona sukcesem!** Twoja rola to: **{normalized_role}**.\n"
+                    "Możesz teraz korzystać z systemu rezerwacji. Napisz np. *'zarezerwuj mi miejsce jutro'* lub *'jakie miejsca są wolne'*! 🅿️"
+                )
+            else:
+                await turn_context.send_activity("❌ Wystąpił błąd podczas zapisu w bazie danych. Spróbuj napisać jeszcze raz.")
+                del self.sessions[user_id]
+
     def _compute_required_params(self, intent_type: str, params: dict, event_ts: str) -> list[str]:
         if intent_type == "delete_reservation":
             if params.get("reservation_id", (None, 0.0))[0] is not None:
@@ -256,9 +355,11 @@ class TeamsMessageHandler:
         time_start = datetime.strptime(f"{date_str} {params.get('time_start')}", "%Y-%m-%d %H:%M").replace(tzinfo=user_tz)
         time_end = datetime.strptime(f"{date_str} {params.get('time_end')}", "%Y-%m-%d %H:%M").replace(tzinfo=user_tz)
 
-        # Domyślny parking i rola, jeśli nie przekazano w parametrach
+        # Pobieramy rolę użytkownika z bazy za pomocą AuthService
+        db_user = self.auth_service.get_user(user_id)
+        user_group = db_user.get("role", "student") if db_user else "student"
+
         parking_id = params.get("parking_id", "P_Pol")
-        user_group = params.get("user_group", "student")
         is_guest = params.get("is_guest", False)
         guest_name = params.get("guest_name")
 
@@ -321,9 +422,35 @@ class TeamsMessageHandler:
         table = "\n".join(rows)
         await turn_context.send_activity(f"🅿️ *Proszę bardzo, oto Twoje nadchodzące rezerwacje:*\n```{table}```")
 
+    async def _delete_by_id(self, turn_context: TurnContext, user_id: str, reservation_id: str, user_list_cache: dict) -> None:
+        success = self.reservation_service.cancel_reservation(user_id=user_id, event_id=reservation_id)
+        if success:
+            await turn_context.send_activity("🗑️ Rezerwacja została pomyślnie anulowana.")
+        else:
+            await turn_context.send_activity("❌ Nie udało się anulować rezerwacji.")
+
     async def _handle_delete(self, turn_context: TurnContext, user_id: str, params: dict, user_name: str | None = None) -> None:
         idx = params.get("reservation_id")
         user_list_cache = self.list_cache.get(user_id, {})
+        
+        # Pobieramy aktualne nadchodzące rezerwacje użytkownika z serwisu
+        events = self.reservation_service.get_upcoming_reservations(user_id=user_id, user_name=user_name)
+        
+        if not events:
+            await turn_context.send_activity(VOCABULARY["no_reservation"])
+            return
+
+        # Jeśli użytkownik ma dokładnie jedną rezerwację, a nie podano konkretnego numeru -> usuwamy ją automatycznie!
+        if len(events) == 1 and idx is None:
+            single_event_id = events[0]["id"]
+            success = self.reservation_service.cancel_reservation(user_id=user_id, event_id=single_event_id)
+            if success:
+                await turn_context.send_activity("🗑️ Masz tylko jedną aktywną rezerwację — została ona pomyślnie anulowana.")
+            else:
+                await turn_context.send_activity("❌ Nie udało się anulować rezerwacji.")
+            return
+
+        # Jeśli rezerwacji jest wiele lub podano indeks:
         if idx is not None:
             try:
                 idx = int(idx)
@@ -334,11 +461,13 @@ class TeamsMessageHandler:
             cached = user_list_cache[idx]
             await self._delete_by_id(turn_context, user_id, cached["id"], user_list_cache)
         else:
+            # Jeśli nie podano numeru, a rezerwacji jest > 1, wyświetlamy listę i pytamy o numer
             await self._handle_list(turn_context=turn_context, user_id=user_id, user_name=user_name)
-
-    async def _delete_by_id(self, turn_context: TurnContext, user_id: str, reservation_id: str, user_list_cache: dict) -> None:
-        success = self.reservation_service.cancel_reservation(user_id=user_id, event_id=reservation_id)
-        if success:
-            await turn_context.send_activity("🗑️ Rezerwacja została pomyślnie anulowana.")
-        else:
-            await turn_context.send_activity("❌ Nie udało się anulować rezerwacji.")
+            self.sessions[user_id] = Session(
+                intent_type="delete_reservation",
+                collected_params={},
+                pending_param="reservation_id",
+                required_params=["reservation_id"],
+                created_at=datetime.now(tz=PL_TZ)
+            )
+            await turn_context.send_activity("🤔 Podaj numer rezerwacji z powyższej listy, którą chcesz usunąć:")

@@ -1,6 +1,8 @@
 import logging
-from datetime import datetime
+from datetime import datetime, time
 from supabase import Client
+from zoneinfo import ZoneInfo
+PL_TZ = ZoneInfo("Europe/Warsaw")
 
 class SpotNotFoundException(Exception):
     """Wyjątek rzucany, gdy brak wolnych miejsc."""
@@ -15,20 +17,49 @@ class ReservationService:
         self.supabase = supabase_client
         self.logger = logger
 
-    def validate_parking_hours(self, start, end) -> dict:
-        """Sprawdza, czy godziny mieszczą się w godzinach pracy parkingu (6:00 - 22:30)."""
-        # Możesz tutaj dodać właściwą walidację czasową
-        return {
-            "time_start": True,
-            "time_end": True
-        }
+    def validate_parking_hours(self, start: datetime, end: datetime) -> bool:
+        """Sprawdza, czy rezerwacja mieści się w godzinach 06:00 - 22:30 czasu lokalnego."""
+        # Konwersja na czas lokalny (PL) jeśli strefa jest podana lub jej brak
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=PL_TZ)
+        else:
+            start = start.astimezone(PL_TZ)
+
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=PL_TZ)
+        else:
+            end = end.astimezone(PL_TZ)
+
+        work_start = time(6, 0)
+        work_end = time(22, 30)
+
+        # Sprawdzenie zakresu 06:00 - 22:30
+        if not (work_start <= start.time() <= work_end):
+            return False
+        if not (work_start <= end.time() <= work_end):
+            return False
+
+        return True
+
+    def validate_user_parking_access(self, user_group: str, parking_id: str, start_time: datetime) -> bool:
+        """Sprawdza uprawnienia użytkownika (RBAC) do konkretnego parkingu."""
+        # P_HW: tylko dla pracowników i doktorantów (staff, phd)
+        if parking_id == "P_HW" and user_group == "student":
+            return False
+            
+        # P_Pas (Pasaż) lub inne restrykcyjne: przykładowa reguła dla studenta w tygodniu
+        if parking_id in ["P_Pas", "P_D20D21"] and user_group == "student":
+            # Załóżmy, że student może w tygodniu w godzinach pracy tylko po 14:30
+            if start_time.weekday() < 5 and start_time.time() < time(14, 30):
+                return False
+
+        return True
 
     def list_available_spots(self, parking_id: str, date, time_start, time_end) -> dict:
         """Zwraca listę wolnych miejsc dla konkretnego parkingu w danym przedziale czasowym."""
         start_iso = datetime.combine(date, time_start).isoformat()
         end_iso = datetime.combine(date, time_end).isoformat()
 
-        # Pobieramy aktywne miejsca dla wybranego parkingu
         spots_res = self.supabase.table("parking_spots") \
             .select("*") \
             .eq("parking_id", parking_id) \
@@ -40,7 +71,6 @@ class ReservationService:
         if not all_spots:
             raise SpotNotFoundException("Brak miejsc na wybranym parkingu.")
 
-        # Pobieramy zajęte rezerwacje w tym przedziale
         reservations_res = self.supabase.table("reservations") \
             .select("spot_id") \
             .eq("parking_id", parking_id) \
@@ -61,18 +91,28 @@ class ReservationService:
             "spots": free_spots
         }
 
-    def get_all_parkings_availability(self, date, time_start, time_end) -> list:
-        """Pobiera listę wszystkich parkingów i wylicza dla nich wolne miejsca."""
-        # 1. Pobieramy wszystkie parkingi z bazy
+    def get_all_parkings_availability(self, date, time_start, time_end, user_group: str = "student") -> list:
+        """Pobiera listę wszystkich parkingów i wylicza dla nich wolne miejsca, uwzględniając uprawnienia."""
         parkings_res = self.supabase.table("parkings").select("*").execute()
         results = []
+
+        start_dt = datetime.combine(date, time_start)
 
         for parking in parkings_res.data:
             p_id = parking["parking_id"]
             p_name = parking["parking_name"]
 
+            # Sprawdzamy czy użytkownik ma w ogóle dostęp do tego parkingu
+            if not self.validate_user_parking_access(user_group, p_id, start_dt):
+                results.append({
+                    "parking_id": p_id,
+                    "parking_name": p_name,
+                    "free_count": 0,
+                    "access_denied": True
+                })
+                continue
+
             try:
-                # 2. Wywołujemy istniejącą metodę sprawdzania miejsc dla pojedynczego parkingu
                 availability = self.list_available_spots(
                     parking_id=p_id,
                     date=date,
@@ -89,7 +129,8 @@ class ReservationService:
             results.append({
                 "parking_id": p_id,
                 "parking_name": p_name,
-                "free_count": free_count
+                "free_count": free_count,
+                "access_denied": False
             })
 
         return results
@@ -128,11 +169,30 @@ class ReservationService:
         is_guest: bool = False,
         guest_name: str | None = None
     ) -> dict | None:
+
+        # 1. Przypisanie/konwersja strefy czasowej PL
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=PL_TZ)
+        else:
+            start = start.astimezone(PL_TZ)
+
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=PL_TZ)
+        else:
+            end = end.astimezone(PL_TZ)
+
+        # 2. Twarda walidacja godzin pracy (06:00 - 22:30)
+        if not self.validate_parking_hours(start, end):
+            raise ValueError("Rezerwacja jest możliwa wyłącznie w godzinach pracy parkingów: 06:00 – 22:30.")
+
+        # 3. Walidacja uprawnień (RBAC)
+        if not self.validate_user_parking_access(user_group, parking_id, start):
+            raise PermissionError("Brak uprawnień do rezerwacji miejsca na tym parkingu dla Twojej grupy użytkowników.")
+
         start_iso = start.isoformat()
         end_iso = end.isoformat()
         user_name, user_email = attendees
 
-        # Pobierz aktywne miejsca dla danego parkingu
         spots_res = self.supabase.table("parking_spots") \
             .select("*") \
             .eq("parking_id", parking_id) \
@@ -144,7 +204,6 @@ class ReservationService:
         if not all_spots:
             raise SpotNotFoundException("Brak skonfigurowanych miejsc na tym parkingu.")
 
-        # Sprawdź zajętość
         reservations_res = self.supabase.table("reservations") \
             .select("spot_id") \
             .eq("parking_id", parking_id) \
@@ -193,44 +252,69 @@ class ReservationService:
                 }
             }
         }
+    def get_upcoming_reservations(self, user_id: str, **kwargs) -> list:
+        """Pobiera nadchodzące aktywne rezerwacje użytkownika na podstawie jego adresu e-mail (odporne na zmianę ID sesji)."""
+        now_iso = datetime.now(PL_TZ).isoformat()
+        try:
+            # 1. Sprawdzamy e-mail powiązany z aktualnym user_id w tabeli users
+            user_res = self.supabase.table("users").select("email").eq("user_id", user_id).execute()
+            user_email = user_res.data[0]["email"] if user_res.data else None
 
-    def get_upcoming_reservations(self, user_id: str, user_name: str | None = None) -> list:
-        now_iso = datetime.now().isoformat()
+            # 2. Budujemy zapytanie do rezerwacji
+            query = self.supabase.table("reservations") \
+                .select("id, start_time, end_time, spot_id, parking_id, is_guest, guest_name, parking_spots(spot_id)") \
+                .eq("status", "active") \
+                .gte("end_time", now_iso)
 
-        res = self.supabase.table("reservations") \
-            .select("id, start_time, end_time, spot_id, parking_id, is_guest, guest_name, parking_spots(spot_id)") \
-            .eq("user_id", user_id) \
-            .eq("status", "active") \
-            .gte("end_time", now_iso) \
-            .order("start_time") \
-            .execute()
+            # 3. Jeśli znamy e-mail, szukamy po nim (łączy wszystkie sesje!), w przeciwnym razie po user_id
+            if user_email:
+                query = query.eq("user_email", user_email)
+            else:
+                query = query.eq("user_id", user_id)
 
-        formatted = []
-        for r in res.data:
-            spot_num = r.get("parking_spots", {}).get("spot_id", "?") if r.get("parking_spots") else "?"
-            formatted.append({
-                "id": str(r["id"]),
-                "start": {"dateTime": r["start_time"]},
-                "end": {"dateTime": r["end_time"]},
-                "extendedProperties": {
-                    "private": {
-                        "spot_id": spot_num,
-                        "parking_id": r.get("parking_id"),
-                        "is_guest": r.get("is_guest"),
-                        "guest_name": r.get("guest_name")
+            res = query.order("start_time").execute()
+            
+            events = []
+            for r in (res.data or []):
+                spot_num = r.get("parking_spots", {}).get("spot_id") if isinstance(r.get("parking_spots"), dict) else r.get("spot_id")
+                events.append({
+                    "id": str(r["id"]),
+                    "start": {"dateTime": r["start_time"]},
+                    "end": {"dateTime": r["end_time"]},
+                    "extendedProperties": {
+                        "private": {
+                            "spot_id": spot_num,
+                            "parking_id": r["parking_id"]
+                        }
                     }
-                }
-            })
-        return formatted
+                })
+            return events
+        except Exception as e:
+            if self.logger:
+                self.logger.error(f"Błąd podczas pobierania rezerwacji dla {user_id}: {e}")
+            return []
 
     def cancel_reservation(self, user_id: str, event_id: str) -> bool:
+        """Anuluje rezerwację (soft-delete) opierając się na ID wydarzenia oraz e-mailu użytkownika."""
         try:
-            res = self.supabase.table("reservations") \
+            # 1. Pobieramy e-mail powiązany z obecnym user_id
+            user_res = self.supabase.table("users").select("email").eq("user_id", user_id).execute()
+            user_email = user_res.data[0]["email"] if user_res.data else None
+
+            # 2. Budujemy zapytanie aktualizujące status na 'cancelled'
+            query = self.supabase.table("reservations") \
                 .update({"status": "cancelled"}) \
-                .eq("id", event_id) \
-                .eq("user_id", user_id) \
-                .execute()
+                .eq("id", event_id)
+
+            # 3. Jeśli mamy e-mail, autoryzujemy po e-mailu (dzięki czemu skasujesz rezerwację z dowolnej sesji), w przeciwnym razie po user_id
+            if user_email:
+                query = query.eq("user_email", user_email)
+            else:
+                query = query.eq("user_id", user_id)
+
+            res = query.execute()
             return len(res.data) > 0
         except Exception as e:
-            self.logger.error(f"Błąd podczas anulowania rezerwacji {event_id}: {e}")
+            if self.logger:
+                self.logger.error(f"Błąd podczas anulowania rezerwacji {event_id}: {e}")
             return False

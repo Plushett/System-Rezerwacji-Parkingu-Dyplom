@@ -1,8 +1,9 @@
 import os
 import logging
-from fastapi import FastAPI
+from fastapi import FastAPI, logger
 from fastapi.middleware.cors import CORSMiddleware
 from supabase import create_client, Client
+import supabase
 
 from config import settings as conf
 
@@ -49,7 +50,8 @@ def create_app() -> FastAPI:
             supabase_client: Client = create_client(supabase_url, supabase_key)
 
             # Inicjalizacja serwisów
-            auth_service = AuthService(base_url, logger=logger)
+            #auth_service = AuthService(base_url, logger=logger)
+            auth_service = AuthService(supabase_client=supabase_client, logger=logger)  # Zmieniono 'supabase' na 'supabase_client'
             reservation_service = ReservationService(supabase_client=supabase_client, logger=logger)
 
             teams_bot_app = TeamsBotApp(
