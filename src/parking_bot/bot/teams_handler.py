@@ -1,22 +1,34 @@
+import asyncio
 import logging
+import sys
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import language_processing.parser_mock as prs
 from bot.session import Session
 from cachetools import TTLCache
 from config.settings import PL_TZ, VOCABULARY
-from exceptions.occupied_spot_exception import OccupiedSpotException
-from exceptions.spot_not_found_exception import SpotNotFoundException
 from language_processing.intent_schema import (
-    CONFIDENCE_THRESHOLD,
     PARAM_QUESTIONS,
-    PARKING_RESERVATION_AVAILABLE_HOURS,
     REQUIRED_PARAMS,
 )
 from services.auth_service import AuthService
-from services.reservation_service import ReservationService
+from services.email_service import send_reservation_email
+from services.reservation_service import (
+    OccupiedSpotException,
+    ReservationService,
+    ReservationCancellationTooLateException,
+    SpotNotFoundException,
+    UserReservationConflictException,
+)
 from botbuilder.core import TurnContext
+
+SOURCE_DIR = str(Path(__file__).resolve().parents[2])
+if SOURCE_DIR not in sys.path:
+    sys.path.insert(0, SOURCE_DIR)
+
+from prediction.prediction_model import ParkingPredictor
 
 
 class TeamsMessageHandler:
@@ -29,9 +41,10 @@ class TeamsMessageHandler:
         self.reservation_service = reservation_service
         self.auth_service = auth_service
         self.logger = logger
+        self.parking_predictor = ParkingPredictor()
         self.processed_events = TTLCache(maxsize=100000, ttl=3600)
         self.sessions: TTLCache[str, Session] = TTLCache(maxsize=1000, ttl=1000)
-        self.list_cache: TTLCache[str, dict[int, str]] = TTLCache(maxsize=1000, ttl=1000)
+        self.list_cache: TTLCache[str, dict[int, dict]] = TTLCache(maxsize=1000, ttl=1000)
         self._tz_cache: TTLCache[str, ZoneInfo] = TTLCache(maxsize=1000, ttl=3600)
 
     def _get_user_tz(self, user_id: str) -> ZoneInfo:
@@ -62,22 +75,22 @@ class TeamsMessageHandler:
             user_name = activity.from_property.name or "Użytkownik"
             user_email = getattr(activity.from_property, "email", None)
 
-            # --- INTERCEPTOR AUTORYZACJI I REJESTRACJI ---
             session = self.sessions.get(user_id)
 
-            # Jeśli użytkownik jest w trakcie rejestracji (oczekujemy na email lub rolę)
+            # Rejestracja nowego użytkownika
             if session and session.intent_type == "register_user":
                 await self._handle_registration_flow(turn_context, user_id, user_name, text, session)
                 return
 
-            # Sprawdzenie w AuthService, czy użytkownik istnieje w bazie
             if not self.auth_service.is_user_registered(user_id):
                 self.logger.info(f"[{user_id}] Użytkownik nieurejestrowany — rozpoczynam proces rejestracji.")
-                
-                # Jeśli mamy email z Teams, zapisujemy go w sesji i od razu pytamy o rolę
-                # Jeśli nie mamy (np. w emulatorze), najpierw pytamy o email
-                initial_step = "awaiting_email" if not user_email else "awaiting_role"
-                collected = {"email": user_email} if user_email else {}
+                normalized_email = user_email.strip().lower() if user_email else None
+                has_university_email = normalized_email and (
+                    normalized_email.endswith("@student.pwr.edu.pl")
+                    or normalized_email.endswith("@pwr.edu.pl")
+                )
+                initial_step = "awaiting_role" if has_university_email else "awaiting_email"
+                collected = {"email": normalized_email} if has_university_email else {}
 
                 self.sessions[user_id] = Session(
                     intent_type="register_user",
@@ -99,14 +112,48 @@ class TeamsMessageHandler:
                         "Wpisz jedną z opcji: **student**, **phd** (doktorant) lub **staff** (pracownik):"
                     )
                 return
-            # ---------------------------------------------
 
             user_metadata = {
                 "user_name": user_name,
                 "user_email": self.auth_service.get_user(user_id).get("email"),
             }
 
-            # 1. Brak sesji (standardowe przetwarzanie)
+            if session and session.pending_param == "awaiting_email_consent":
+                if prs.parse_confirmation(text):
+                    user_email = user_metadata.get("user_email")
+                    if user_email:
+                        reservation_data = session.collected_params
+                        success = await asyncio.to_thread(
+                            send_reservation_email,
+                            to_email=user_email,
+                            spot=reservation_data["spot"],
+                            parking_name=reservation_data["parking_name"],
+                            day=reservation_data["day"],
+                            time_start=reservation_data["time_start"],
+                            time_end=reservation_data["time_end"],
+                            logger=self.logger,
+                        )
+                        if success:
+                            await turn_context.send_activity(
+                                f"✅ Wysłano potwierdzenie na adres: `{user_email}`."
+                            )
+                        else:
+                            await turn_context.send_activity(
+                                "⚠️ Nie udało się wysłać potwierdzenia e-mail."
+                            )
+                    else:
+                        await turn_context.send_activity(
+                            "⚠️ Nie posiadam Twojego adresu e-mail w bazie."
+                        )
+                else:
+                    await turn_context.send_activity(
+                        "👍 Oki, pomijam wysyłanie e-maila."
+                    )
+
+                del self.sessions[user_id]
+                return
+
+            # 1. Brak sesji
             if not session:
                 self.logger.info(f"[{user_id}] brak sesji — parsowanie: '{text}'")
                 intent = prs.parse(text=text, reference_date=datetime.now(tz=PL_TZ).date())
@@ -116,12 +163,17 @@ class TeamsMessageHandler:
                     await turn_context.send_activity(VOCABULARY["unrecognized_command"].format(text=text))
                     return
 
-                params = {k: v for k, v in intent.params.items() if v is not None}
-                intent_type = intent.type
+                if isinstance(intent, dict):
+                    intent_type = intent.get("intent")
+                    raw_params = intent.get("params", {})
+                else:
+                    intent_type = getattr(intent, "type", None)
+                    raw_params = getattr(intent, "params", {})
+
+                params = {k: v for k, v in raw_params.items() if v is not None}
                 self.logger.info(f"[{user_id}] rozpoznano intent={intent_type}, params={params}")
 
                 required_params = self._compute_required_params(intent_type, params, str(event_ts))
-                self.logger.info(f"Ustalono wymagane parametry: {required_params}")
 
             # 2. Sesja aktywna
             else:
@@ -129,69 +181,55 @@ class TeamsMessageHandler:
                 
                 if prs.parse_cancel(text):
                     del self.sessions[user_id]
-                    self.logger.info(f"[{user_id}] user przerwał sesję {session.intent_type}")
-                    await turn_context.send_activity("Jasne, anulowałem. 👍 Jakbyś jeszcze czegoś potrzebował, pisz śmiało.")
+                    await turn_context.send_activity("Jasne, anulowałem. 👍")
                     return
 
-                elif new_intent is not None and new_intent.type != session.intent_type:
-                    self.logger.info(f"[{user_id}] nowa komenda w trakcie sesji ({session.intent_type} → {new_intent.type}) — porzucam sesję")
+                elif new_intent is not None and (new_intent.type if not isinstance(new_intent, dict) else new_intent.get("intent")) != session.intent_type:
                     del self.sessions[user_id]
-                    intent_type = new_intent.type
-                    params = {k: v for k, v in new_intent.params.items() if v is not None}
+                    intent_type = new_intent.type if not isinstance(new_intent, dict) else new_intent.get("intent")
+                    raw_p = new_intent.params if not isinstance(new_intent, dict) else new_intent.get("params", {})
+                    params = {k: v for k, v in raw_p.items() if v is not None}
                     required_params = self._compute_required_params(intent_type, params, str(event_ts))
                     session = None
 
                 elif session.pending_confirmation:
                     continiue_to_params_check = False
-                    self.logger.info(f"[{user_id}] pending_confirmation — odpowiedź: '{text}'")
                     if prs.parse_confirmation(text):
                         if session.intent_type == "delete_reservation":
-                            self.logger.info(f"[{user_id}] potwierdzono usunięcie reservation_id={session.pending_confirmation['reservation_id']}")
                             await self._delete_by_id(turn_context, user_id, session.pending_confirmation["reservation_id"], self.list_cache.get(user_id, {}))
                             return
-
-                        elif session.intent_type == "reserve_spot":
-                            if session.pending_confirmation.get("type") in ["hours_change", "time_start_change_confirm", "overlap"]:
-                                self.logger.info(f"[{user_id}] potwierdzono akcję rezerwacji")
-                                params = session.pending_confirmation["params"]
-                                if session.pending_confirmation.get("type") == "hours_change":
-                                    params["time_start"], params["time_end"] = params["time_end"], params["time_start"]
-                                del self.sessions[user_id]
-                                await self._handle_reserve(turn_context=turn_context, user_metadata=user_metadata, params=params, user_id=user_id)
-                                return
-
-                        elif session.intent_type == "show_available":
+                        elif session.intent_type == "reserve_spot" or session.intent_type == "show_available":
+                            params = session.pending_confirmation["params"]
                             if session.pending_confirmation.get("type") == "hours_change":
-                                self.logger.info(f"[{user_id}] potwierdzono zamianę godzin — wykonuję handle_show_available")
-                                params = session.pending_confirmation["params"]
                                 params["time_start"], params["time_end"] = params["time_end"], params["time_start"]
-                                del self.sessions[user_id]
-                                await self._handle_show_awailable(turn_context=turn_context, user_id=user_id, params=params)
-                                return
-
+                            del self.sessions[user_id]
+                            if session.intent_type == "reserve_spot":
+                                await self._handle_reserve(turn_context, user_metadata, params, user_id)
+                            else:
+                                await self._handle_show_awailable(turn_context, user_id, params)
+                            return
                     else:
-                        if session.pending_confirmation.get("type") == "hours_change":
-                            await turn_context.send_activity("Okej, anulowałem akcję. Jeśli chcesz, spróbuj jeszcze raz z innymi godzinami. 🅿️")
-                        else:
-                            await turn_context.send_activity("W porządku, zostawiam wszystko tak, jak było. 👍")
-
-                    del self.sessions[user_id]
-                    if not continiue_to_params_check:
+                        await turn_context.send_activity("W porządku, zostawiam wszystko tak, jak było. 👍")
+                        del self.sessions[user_id]
                         return
-
                 else:
                     intent_type = session.intent_type
                     params = session.collected_params
                     required_params = session.required_params
-                    params[session.pending_param] = prs.parse_single(param=session.pending_param, text=text, reference_date=datetime.now(tz=PL_TZ).date())
+                    parsed_val = prs.parse_single(param=session.pending_param, text=text, reference_date=datetime.now(tz=PL_TZ).date())
+                    params[session.pending_param] = parsed_val
 
             # Sprawdź spójność parametrów
             for req_param in required_params:
-                param_value = params.get(req_param, (None, 0.0))[0]
-                param_likelyhood = params.get(req_param, (None, 0.0))[1]
+                raw_p = params.get(req_param, (None, 0.0))
+                if isinstance(raw_p, tuple) and len(raw_p) == 2:
+                    param_value, param_likelyhood = raw_p
+                else:
+                    param_value = raw_p
+                    param_likelyhood = 1.0
 
-                if param_value is None or param_likelyhood < 0.6:
-                    question = PARAM_QUESTIONS[intent_type][req_param]
+                if param_value is None or not isinstance(param_likelyhood, (int, float)) or param_likelyhood < 0.6:
+                    question = PARAM_QUESTIONS.get(intent_type, {}).get(req_param, f"Podaj wartość dla {req_param}:")
                     if session and req_param == session.pending_param:
                         question = f"Nie zrozumiałem. 🤔 {question}"
 
@@ -210,57 +248,130 @@ class TeamsMessageHandler:
             await self._handle_action(intent_type=intent_type, params=params, turn_context=turn_context, user_id=user_id, user_metadata=user_metadata)
 
         except Exception as e:
-            await turn_context.send_activity(
-                f"😵 Ups, coś poszło nie tak po mojej stronie. Treść błędu: {e}"
-            )
-            self.logger.exception(f"[{user_id}] Błąd podczas przetwarzania wiadomości w Teams: {e}")
+            await turn_context.send_activity(f"😵 Ups, coś poszło nie tak: {e}")
+            self.logger.exception(f"[{user_id}] Błąd: {e}")
+
+    def _compute_required_params(self, intent_type: str, params: dict, event_ts: str) -> list[str]:
+        if intent_type == "delete_reservation":
+            if params.get("reservation_id", (None, 0.0))[0] is not None:
+                return ["reservation_id"]
+            return []
+
+        if intent_type == "edit_reservation":
+            # Jeśli w cache nie ma rezerwacji lub brak indeksu, wymagamy najpierw indeksu
+            return ["reservation_index", "date", "time_start", "time_end"]
+
+        if intent_type == "show_available":
+            if params.get("duration", (None, 0.0))[0] is not None:
+                return ["date", "time_start", "duration"]
+            return ["date", "time_start", "time_end"]
+
+        if intent_type == "show_rules":
+            return []
+
+        return REQUIRED_PARAMS.get(intent_type, [])
+
+    async def _handle_action(self, intent_type: str, params: dict, turn_context: TurnContext, user_id: str, user_metadata: dict):
+        match intent_type:
+            case "list_reservations":
+                await self._handle_list(turn_context=turn_context, user_id=user_id, user_name=user_metadata.get("user_name"))
+            case "delete_reservation":
+                await self._handle_delete(turn_context=turn_context, user_id=user_id, params=params, user_name=user_metadata.get("user_name"))
+            case "reserve_spot":
+                await self._handle_reserve(turn_context=turn_context, user_metadata=user_metadata, params=params, user_id=user_id)
+            case "edit_reservation":
+                await self._handle_edit(turn_context=turn_context, user_metadata=user_metadata, params=params, user_id=user_id)
+            case "show_available":
+                await self._handle_show_awailable(turn_context=turn_context, user_id=user_id, params=params)
+            case "show_rules":
+                await self._handle_show_rules(turn_context=turn_context, user_id=user_id)
+            case "predict_occupancy":
+                await self._handle_predict_occupancy(turn_context=turn_context, params=params)
+
+    async def _handle_predict_occupancy(self, turn_context: TurnContext, params: dict) -> None:
+        target_date = date.fromisoformat(params["date"])
+        is_event = bool(params.get("is_event", False))
+        occupancy = self.parking_predictor.predict_occupancy(
+            target_date=target_date,
+            is_event=is_event,
+        )
+        occupancy_percent = round(occupancy * 100)
+
+        if occupancy_percent < 40:
+            icon, level = "🟢", "niskie"
+        elif occupancy_percent < 70:
+            icon, level = "🟡", "umiarkowane"
+        else:
+            icon, level = "🔴", "wysokie"
+
+        event_note = " (dzień wydarzenia)" if is_event else ""
+        await turn_context.send_activity(
+            f"📊 Prognozowane obłożenie parkingu na **{target_date:%d.%m.%Y}**"
+            f"{event_note}: {icon} **{occupancy_percent}%** ({level})."
+        )
 
     async def _handle_registration_flow(self, turn_context: TurnContext, user_id: str, user_name: str, text: str, session: Session):
-        """Obsługuje konwersacyjny proces rejestracji nowego użytkownika (fallback maila + rola)."""
+        """Obsługuje szybką rejestrację nowego użytkownika z automatycznym doborem roli na podstawie domeny e-mail."""
         text = text.strip().lower()
-        
-        if session.pending_param == "awaiting_email":
-            # Walidacja formatu oraz domeny PWr
-            if "@" not in text or not (text.endswith("@pwr.edu.pl") or text.endswith(".pwr.edu.pl")):
+
+        if session.pending_param == "awaiting_role":
+            role_aliases = {
+                "student": "student",
+                "phd": "phd",
+                "doktorant": "phd",
+                "staff": "staff",
+                "pracownik": "staff",
+            }
+            role = role_aliases.get(text)
+            email = session.collected_params.get("email", "").strip().lower()
+
+            if not role:
                 await turn_context.send_activity(
-                    "⚠️ Adres e-mail musi należeć do domeny Politechniki Wrocławskiej "
-                    "(`pwr.edu.pl` lub `student.pwr.edu.pl`). Podaj poprawny e-mail uczelniany:"
+                    "Wybierz jedną z ról: **student**, **phd** (doktorant) lub **staff** (pracownik):"
                 )
                 return
-            
-            session.collected_params["email"] = text
-            session.pending_param = "awaiting_role"
-            session.required_params = ["awaiting_role"]
-            
-            await turn_context.send_activity(
-                f"Dzięki! Zapisałem e-mail: **{text}**.\n"
-                "Teraz powiedz mi, jaką pełnisz rolę na uczelni?\n"
-                "Wpisz jedną z opcji: **student**, **phd** (doktorant) lub **staff** (pracownik):"
-            )
-            return
 
-        elif session.pending_param == "awaiting_role":
-            role_map = {
-                "student": "student",
-                "doktorant": "phd",
-                "doktoranci": "phd",
-                "phd": "phd",
-                "pracownik": "staff",
-                "pracownicy": "staff",
-                "staff": "staff"
-            }
-            
-            normalized_role = role_map.get(text.lower())
-            if not normalized_role:
-                await turn_context.send_activity("⚠️ Nie rozpoznaję takiej roli. Wybierz spośród: **student**, **phd** (doktorant) lub **staff** (pracownik).")
-                return
-
-            email = session.collected_params.get("email")
-            
-            # Zapisujemy użytkownika w bazie przez AuthService
             success = self.auth_service.register_user(
                 user_id=user_id,
                 email=email,
+                name=user_name,
+                role=role,
+            )
+            if success:
+                del self.sessions[user_id]
+                await turn_context.send_activity(
+                    f"✅ **Rejestracja zakończona sukcesem!** Przypisałem Ci rolę: **{role}**.\n"
+                    "Możesz teraz korzystać z systemu rezerwacji. Napisz np. *'zarezerwuj mi miejsce jutro'* "
+                    "lub *'jakie miejsca są wolne'*! 🅿️"
+                )
+            else:
+                await turn_context.send_activity(
+                    "❌ Wystąpił błąd podczas zapisu w bazie danych. Spróbuj ponownie."
+                )
+            return
+
+        if session.pending_param == "awaiting_email":
+            # Sprawdzamy, z jakiej domeny pochodzi e-mail
+            is_student_email = text.endswith("@student.pwr.edu.pl")
+            is_staff_email = text.endswith("@pwr.edu.pl") and not is_student_email
+            
+            if not (is_student_email or is_staff_email):
+                await turn_context.send_activity(
+                    "⚠️ Adres e-mail musi należeć do domeny Politechniki Wrocławskiej:\n"
+                    "• **@student.pwr.edu.pl** (dla studentów)\n"
+                    "• **@pwr.edu.pl** (dla pracowników i doktorantów)\n\n"
+                    "Podaj poprawny e-mail uczelniany:"
+                )
+                return
+            
+            # Automatyczne przypisanie roli na podstawie domeny
+            normalized_role = "student" if is_student_email else "staff"
+            role_display_name = "student" if is_student_email else "pracownik / doktorant"
+            
+            # Bezpośrednia rejestracja w bazie przez AuthService
+            success = self.auth_service.register_user(
+                user_id=user_id,
+                email=text,
                 name=user_name,
                 role=normalized_role
             )
@@ -268,128 +379,12 @@ class TeamsMessageHandler:
             if success:
                 del self.sessions[user_id]
                 await turn_context.send_activity(
-                    f"✅ **Rejestracja zakończona sukcesem!** Twoja rola to: **{normalized_role}**.\n"
+                    f"✅ **Rejestracja zakończona sukcesem!** Na podstawie adresu e-mail przypisałem Ci rolę: **{role_display_name}**.\n"
                     "Możesz teraz korzystać z systemu rezerwacji. Napisz np. *'zarezerwuj mi miejsce jutro'* lub *'jakie miejsca są wolne'*! 🅿️"
                 )
             else:
-                await turn_context.send_activity("❌ Wystąpił błąd podczas zapisu w bazie danych. Spróbuj napisać jeszcze raz.")
-                del self.sessions[user_id]
-
-    def _compute_required_params(self, intent_type: str, params: dict, event_ts: str) -> list[str]:
-        if intent_type == "delete_reservation":
-            if params.get("reservation_id", (None, 0.0))[0] is not None:
-                return ["reservation_id"]
-            if params.get("date", (None, 0.0))[0] is not None or params.get("time_start", (None, 0.0))[0] is not None:
-                return ["date", "time_start"]
-            return []
-
-        if intent_type == "show_available":
-            if params.get("duration", (None, 0.0))[0] is not None:
-                return ["date", "time_start", "duration"]
-            return ["date", "time_start", "time_end"]
-
-        return REQUIRED_PARAMS[intent_type]
-
-    async def _handle_action(self, intent_type: str, params: dict, turn_context: TurnContext, user_id: str, user_metadata: dict):
-        match intent_type:
-            case "list_reservations":
-                await self._handle_list(turn_context=turn_context, user_id=user_id, user_name=user_metadata.get("user_name"))
-
-            case "delete_reservation":
-                await self._handle_delete(turn_context=turn_context, user_id=user_id, params=params, user_name=user_metadata.get("user_name"))
-
-            case "reserve_spot":
-                await self._handle_reserve(turn_context=turn_context, user_metadata=user_metadata, params=params, user_id=user_id)
-
-            case "show_available":
-                await self._handle_show_awailable(turn_context=turn_context, user_id=user_id, params=params)
-
-    async def _handle_show_awailable(self, turn_context: TurnContext, user_id: str, params: dict) -> None:
-        user_tz = self._get_user_tz(user_id=user_id)
-
-        duration = params.get("duration")
-        date_val = datetime.strptime(params.get("date"), "%Y-%m-%d").date()
-        time_start = datetime.strptime(params.get("time_start"), "%H:%M").time().replace(tzinfo=user_tz)
-        time_end = datetime.strptime(params.get("time_end"), "%H:%M").time().replace(tzinfo=user_tz) if params.get("time_end") else None
-
-        if duration:
-            time_end = (datetime.combine(date_val, time_start) + timedelta(minutes=duration)).time()
-            params["time_end"] = time_end.strftime("%H:%M")
-
-        if time_start > time_end:
-            self.sessions[user_id] = Session(
-                intent_type="show_available",
-                collected_params={},
-                pending_param=None,
-                required_params=[],
-                pending_confirmation={"type": "hours_change", "params": params},
-                created_at=datetime.now(tz=PL_TZ),
-            )
-            await turn_context.send_activity(
-                f"🤔 Chyba zamieniły Ci się godziny — *{time_start.strftime('%H:%M')}* jest później niż *{time_end.strftime('%H:%M')}*.\n"
-                f"Mam pokazać wolne miejsca od *{time_end.strftime('%H:%M')}* do *{time_start.strftime('%H:%M')}*? (tak/nie)"
-            )
+                await turn_context.send_activity("❌ Wystąpił błąd podczas zapisu w bazie danych. Spróbuj ponownie.")
             return
-
-        try:
-            parkings_availability = self.reservation_service.get_all_parkings_availability(
-                date=date_val, time_start=time_start, time_end=time_end
-            )
-        except Exception as e:
-            await turn_context.send_activity("😕 Wystąpił błąd podczas sprawdzania dostępności miejsc.")
-            return
-
-        lines = [f"🅿️ *Wolne miejsca na kampusie w dniu {date_val.strftime('%d.%m.%Y')} ({time_start.strftime('%H:%M')}–{time_end.strftime('%H:%M')}):*\n"]
-        for p in parkings_availability:
-            count = p["free_count"]
-            icon = "✅" if count > 0 else "❌"
-            lines.append(f"{icon} **{p['parking_name']}**: wolnych miejsc: **{count}**")
-
-        await turn_context.send_activity("\n".join(lines))
-
-    async def _handle_reserve(self, turn_context: TurnContext, user_metadata: dict, params: dict, user_id: str) -> None:
-        self.logger.info(f"[{user_id}] rezerwacja miejsca, params={params}")
-        date_str = params.get("date")
-
-        user_tz = self._get_user_tz(user_id)
-        time_start = datetime.strptime(f"{date_str} {params.get('time_start')}", "%Y-%m-%d %H:%M").replace(tzinfo=user_tz)
-        time_end = datetime.strptime(f"{date_str} {params.get('time_end')}", "%Y-%m-%d %H:%M").replace(tzinfo=user_tz)
-
-        # Pobieramy rolę użytkownika z bazy za pomocą AuthService
-        db_user = self.auth_service.get_user(user_id)
-        user_group = db_user.get("role", "student") if db_user else "student"
-
-        parking_id = params.get("parking_id", "P_Pol")
-        is_guest = params.get("is_guest", False)
-        guest_name = params.get("guest_name")
-
-        try:
-            event = self.reservation_service.create_reservation(
-                user_id=user_id,
-                start=time_start,
-                end=time_end,
-                attendees=(user_metadata["user_name"], user_metadata["user_email"]),
-                parking_id=parking_id,
-                user_group=user_group,
-                is_guest=is_guest,
-                guest_name=guest_name
-            )
-        except SpotNotFoundException:
-            await turn_context.send_activity("😕 Przykro mi, nie znalazłem żadnego wolnego miejsca w tym terminie na wskazanym parkingu.")
-            return
-        except OccupiedSpotException:
-            await turn_context.send_activity("😕 Ktoś dosłownie przed chwilą zajął ostatnie miejsce. Spróbuj za chwilę.")
-            return
-
-        if not event:
-            await turn_context.send_activity(VOCABULARY["create_reservation_error"])
-            return
-
-        spot = event.get("extendedProperties", {}).get("private", {}).get("spot_id", "?")
-        day = time_start.strftime("%A %d.%m").capitalize()
-        await turn_context.send_activity(
-            f"✅ *Gotowe, zarezerwowałem Ci miejsce!*\n\n📅 {day}\n🕐 {time_start.strftime('%H:%M')} – {time_end.strftime('%H:%M')}\n🚗 Miejsce *{spot}*\n\nMiłego parkowania! 🚙"
-        )
 
     async def _handle_list(self, turn_context: TurnContext, user_id: str, user_name: str | None = None) -> None:
         events = self.reservation_service.get_upcoming_reservations(user_id=user_id, user_name=user_name)
@@ -399,7 +394,8 @@ class TeamsMessageHandler:
 
         self.list_cache[user_id] = {}
         user_tz = self._get_user_tz(user_id)
-        rows = [f"{'Nr':<4}{'Data':<26}{'Godziny':<14}{'Miejsce'}"]
+        lines = ["🅿️ **Oto Twoje nadchodzące rezerwacje:**\n"]
+        
         for i, ev in enumerate(events, 1):
             start_raw = ev["start"].get("dateTime", ev["start"].get("date"))
             end_raw = ev["end"].get("dateTime")
@@ -407,67 +403,270 @@ class TeamsMessageHandler:
             dt_end = datetime.fromisoformat(end_raw.replace("Z", "+00:00")).astimezone(user_tz)
 
             spot = ev.get("extendedProperties", {}).get("private", {}).get("spot_id", "?")
+            parking_name = ev.get("parking_name", "-")
+            is_guest = ev.get("is_guest", False)
+            guest_name = ev.get("guest_name")
+
             day = self._format_day(dt)
             hours = f"{dt.strftime('%H:%M')}–{dt_end.strftime('%H:%M')}"
+            
+            # Formatowanie informacji o gościu
+            guest_str = f"  *(Gość: {guest_name})*" if is_guest and guest_name else ("  *(Gość)*" if is_guest else "")
 
-            rows.append(f"{f'{i}.':<4}{day:<26}{hours:<14}{spot}")
+            # Formatowanie wiersza listy z uwzględnieniem gościa
+            lines.append(f"{i}.  **{day}** |  {hours} |  `{parking_name}` |  Miejsce: **{spot}**{guest_str}")
+            
             self.list_cache[user_id][i] = {
                 "id": ev["id"],
-                "day": day,
                 "time_start": dt.strftime("%H:%M"),
                 "time_end": dt_end.strftime("%H:%M"),
                 "spot": spot,
+                "parking_name": parking_name,
+                "is_guest": is_guest,
+                "guest_name": guest_name
             }
 
-        table = "\n".join(rows)
-        await turn_context.send_activity(f"🅿️ *Proszę bardzo, oto Twoje nadchodzące rezerwacje:*\n```{table}```")
+        await turn_context.send_activity("\n".join(lines))
 
-    async def _delete_by_id(self, turn_context: TurnContext, user_id: str, reservation_id: str, user_list_cache: dict) -> None:
-        success = self.reservation_service.cancel_reservation(user_id=user_id, event_id=reservation_id)
-        if success:
-            await turn_context.send_activity("🗑️ Rezerwacja została pomyślnie anulowana.")
-        else:
-            await turn_context.send_activity("❌ Nie udało się anulować rezerwacji.")
+    async def _handle_show_rules(self, turn_context: TurnContext, user_id: str) -> None:
+        rules_text = (
+            "📜 **Zasady korzystania z systemu rezerwacji miejsc parkingowych:**\n\n"
+            "1. Każdy użytkownik może mieć maksymalnie 3 aktywne rezerwacje w tym samym czasie.\n"
+            "2. Rezerwacje można anulować do 30 minut przed planowanym rozpoczęciem.\n"
+            "3. W przypadku konfliktu rezerwacji (np. brak dostępnych miejsc), system poinformuje o tym i zasugeruje alternatywne terminy.\n"
+            "4. Użytkownicy powinni korzystać z systemu zgodnie z regulaminem uczelni i zasadami bezpieczeństwa.\n"
+            "5. Wszelkie próby obejścia systemu lub nadużycia mogą skutkować blokadą konta.\n\n"
+            "Dziękujemy za przestrzeganie zasad i życzymy udanych rezerwacji! 🅿️"
+        )
+        await turn_context.send_activity(rules_text)
 
     async def _handle_delete(self, turn_context: TurnContext, user_id: str, params: dict, user_name: str | None = None) -> None:
         idx = params.get("reservation_id")
         user_list_cache = self.list_cache.get(user_id, {})
         
-        # Pobieramy aktualne nadchodzące rezerwacje użytkownika z serwisu
         events = self.reservation_service.get_upcoming_reservations(user_id=user_id, user_name=user_name)
-        
         if not events:
             await turn_context.send_activity(VOCABULARY["no_reservation"])
             return
 
-        # Jeśli użytkownik ma dokładnie jedną rezerwację, a nie podano konkretnego numeru -> usuwamy ją automatycznie!
         if len(events) == 1 and idx is None:
-            single_event_id = events[0]["id"]
-            success = self.reservation_service.cancel_reservation(user_id=user_id, event_id=single_event_id)
-            if success:
-                await turn_context.send_activity("🗑️ Masz tylko jedną aktywną rezerwację — została ona pomyślnie anulowana.")
-            else:
-                await turn_context.send_activity("❌ Nie udało się anulować rezerwacji.")
+            await self._delete_by_id(turn_context, user_id, events[0]["id"], user_list_cache)
             return
 
-        # Jeśli rezerwacji jest wiele lub podano indeks:
-        if idx is not None:
-            try:
-                idx = int(idx)
-            except (TypeError, ValueError):
-                idx = None
+        try:
+            idx = int(idx) if idx is not None else None
+        except (TypeError, ValueError):
+            idx = None
 
         if idx and idx in user_list_cache:
-            cached = user_list_cache[idx]
-            await self._delete_by_id(turn_context, user_id, cached["id"], user_list_cache)
+            await self._delete_by_id(turn_context, user_id, user_list_cache[idx]["id"], user_list_cache)
         else:
-            # Jeśli nie podano numeru, a rezerwacji jest > 1, wyświetlamy listę i pytamy o numer
             await self._handle_list(turn_context=turn_context, user_id=user_id, user_name=user_name)
             self.sessions[user_id] = Session(
                 intent_type="delete_reservation",
                 collected_params={},
-                pending_param="reservation_id",
+                pending_param="reservation_index" if "reservation_index" in REQUIRED_PARAMS.get("delete_reservation", []) else "reservation_id",
                 required_params=["reservation_id"],
                 created_at=datetime.now(tz=PL_TZ)
             )
             await turn_context.send_activity("🤔 Podaj numer rezerwacji z powyższej listy, którą chcesz usunąć:")
+
+    async def _delete_by_id(self, turn_context: TurnContext, user_id: str, reservation_id: str, user_list_cache: dict) -> None:
+        try:
+            success = self.reservation_service.cancel_reservation(user_id=user_id, event_id=reservation_id)
+        except ReservationCancellationTooLateException as e:
+            await turn_context.send_activity(f"❌ {e}")
+            return
+
+        await turn_context.send_activity("🗑️ Rezerwacja została pomyślnie anulowana." if success else "❌ Nie udało się anulować rezerwacji.")
+
+    async def _handle_edit(self, turn_context: TurnContext, user_metadata: dict, params: dict, user_id: str) -> None:
+        self.logger.info(f"[{user_id}] edycja rezerwacji (akcja), params={params}")
+        
+        user_reservations = self.list_cache.get(user_id, {})
+        
+        raw_index = params.get("reservation_index")
+        try:
+            reservation_index = int(raw_index) if raw_index is not None else None
+        except (ValueError, TypeError):
+            reservation_index = None
+
+        if reservation_index is None and len(user_reservations) == 1:
+            reservation_index = 1
+
+        if reservation_index is None or reservation_index not in user_reservations:
+            await self._handle_list(turn_context, user_id, user_metadata.get("user_name"))
+            await turn_context.send_activity("✏️ Podaj numer rezerwacji, którą chcesz edytować:")
+            return
+
+        res_info = user_reservations[reservation_index]
+        res_id = res_info["id"]
+
+        date_str = params.get("date")
+        time_start_str = str(params.get("time_start", ""))
+        time_end_str = str(params.get("time_end", ""))
+
+        # Pomocnicza standaryzacja formatu czasu (np. '20' -> '20:00')
+        def normalize_time(t_str: str) -> str:
+            t_str = t_str.strip()
+            if t_str.isdigit():
+                return f"{int(t_str):02d}:00"
+            if len(t_str) == 4 and t_str[:2].isdigit() and t_str[2:] == "00":
+                return f"{t_str[:2]}:00"
+            return t_str
+
+        time_start_str = normalize_time(time_start_str)
+        time_end_str = normalize_time(time_end_str)
+
+        user_tz = self._get_user_tz(user_id)
+        
+        # Jeśli data w sesji przyszła jako względna (np. "jutro"), konwertujemy na dzisiejszą/jutrzejszą datę
+        if date_str == "jutro":
+            date_val = (datetime.now(tz=user_tz) + timedelta(days=1)).strftime("%Y-%m-%d")
+        elif date_str == "pojutrze":
+            date_val = (datetime.now(tz=user_tz) + timedelta(days=2)).strftime("%Y-%m-%d")
+        elif date_str == "dzisiaj":
+            date_val = datetime.now(tz=user_tz).strftime("%Y-%m-%d")
+        else:
+            date_val = date_str
+
+        try:
+            new_start = datetime.strptime(f"{date_val} {time_start_str}", "%Y-%m-%d %H:%M").replace(tzinfo=user_tz)
+            new_end = datetime.strptime(f"{date_val} {time_end_str}", "%Y-%m-%d %H:%M").replace(tzinfo=user_tz)
+        except ValueError as ve:
+            self.logger.error(f"Błąd parsowania daty/godziny przy edycji: {ve} (date={date_val}, start={time_start_str}, end={time_end_str})")
+            await turn_context.send_activity("⚠️ Nie udało się rozpoznać daty lub godzin. Podaj je w formacie YYYY-MM-DD i HH:MM (np. *2026-10-23 12:00*).")
+            return
+
+        success = self.reservation_service.update_reservation_time(res_id, new_start, new_end)
+        if success:
+            day_str = self._format_day(new_start)
+            await turn_context.send_activity(
+                f"✅ Zaktualizowano rezerwację nr {reservation_index}!\n📅 Nowy termin: **{day_str}**, **{new_start.strftime('%H:%M')} – {new_end.strftime('%H:%M')}**."
+            )
+            if user_id in self.list_cache:
+                del self.list_cache[user_id]
+        else:
+            await turn_context.send_activity("❌ Wystąpił błąd podczas aktualizacji rezerwacji w bazie danych.")
+
+    async def _handle_reserve(self, turn_context: TurnContext, user_metadata: dict, params: dict, user_id: str) -> None:
+        date_str = params.get("date")
+        time_start_str = params.get("time_start")
+        time_end_str = params.get("time_end")
+
+        user_tz = self._get_user_tz(user_id)
+        time_start = datetime.strptime(f"{date_str} {time_start_str}", "%Y-%m-%d %H:%M").replace(tzinfo=user_tz)
+        time_end = datetime.strptime(f"{date_str} {time_end_str}", "%Y-%m-%d %H:%M").replace(tzinfo=user_tz)
+
+        db_user = self.auth_service.get_user(user_id)
+        user_group = db_user.get("role", "student") if db_user else "student"
+        
+        parking_id = params.get("parking_id", "P_Pol")
+        is_guest = params.get("is_guest", False)
+        guest_name = params.get("guest_name")
+
+        # Słownik mapujący ID parkingu na pełną nazwę do bazy danych
+        parking_names_map = {
+            "P_Pol": "Parking przy Polince",
+            "P_Pas": "Parking przy pasażu",
+            "P_HW": "Parking przy Hoene-Wrońskiego",
+            "P_SKS": "Parking SKS",
+            "P_D20D21": "Parking przy budynkach D-20 i D-21"
+        }
+        parking_name = parking_names_map.get(parking_id, "Parking przy Polince")
+
+        # --- OBSŁUGA GOŚCIA: Jeśli zaznaczono gościa, ale nie podano imienia ---
+        if is_guest and not guest_name:
+            try:
+                self.reservation_service.list_available_spots(
+                    parking_id=parking_id,
+                    date=time_start.date(),
+                    time_start=time_start.timetz(),
+                    time_end=time_end.timetz(),
+                )
+            except SpotNotFoundException:
+                await turn_context.send_activity(
+                    "😕 Brak wolnych miejsc w tym terminie."
+                )
+                return
+
+            self.sessions[user_id] = Session(
+                intent_type="reserve_spot",
+                collected_params=params,
+                pending_param="guest_name",
+                required_params=["date", "time_start", "time_end", "guest_name"],
+                created_at=datetime.now(tz=user_tz)
+            )
+            await turn_context.send_activity("👤 Rejestrujesz miejsce dla gościa. Podaj imię i nazwisko gościa:")
+            return
+        # ---------------------------------------------------------------------
+
+        try:
+            event = self.reservation_service.create_reservation(
+                user_id=user_id,
+                start=time_start,
+                end=time_end,
+                attendees=(user_metadata["user_name"], user_metadata["user_email"]),
+                parking_id=parking_id,
+                parking_name=parking_name,
+                user_group=user_group,
+                is_guest=is_guest,
+                guest_name=guest_name
+            )
+        except SpotNotFoundException:
+            await turn_context.send_activity("😕 Brak wolnych miejsc w tym terminie.")
+            return
+        except UserReservationConflictException:
+            await turn_context.send_activity(
+                "⚠️ Masz już rezerwację w tym terminie. Wybierz inne godziny."
+            )
+            return
+        except OccupiedSpotException:
+            await turn_context.send_activity("😕 Ktoś przed chwilą zajął to miejsce.")
+            return
+
+        spot = event.get("extendedProperties", {}).get("private", {}).get("spot_id", "?")
+        day = self._format_day(time_start)
+        guest_info = f"\n👥 Gość: *{guest_name}*" if is_guest and guest_name else ""
+        
+        await turn_context.send_activity(
+            f"✅ Zarezerwowałem miejsce!{guest_info}\n📅 {day}\n🕐 {time_start.strftime('%H:%M')} – {time_end.strftime('%H:%M')}\n🚗 Miejsce *{spot}* ({parking_name})"
+        )
+
+        self.sessions[user_id] = Session(
+            intent_type="reserve_spot",
+            collected_params={
+                "spot": spot, 
+                "parking_name": parking_name, 
+                "day": day, 
+                "time_start": time_start.strftime('%H:%M'), 
+                "time_end": time_end.strftime('%H:%M')
+            },
+            pending_param="awaiting_email_consent",
+            required_params=["awaiting_email_consent"],
+            created_at=datetime.now(tz=user_tz)
+        )
+        
+        await turn_context.send_activity("📧 Czy chcesz otrzymać potwierdzenie tej rezerwacji na swój uczelniany e-mail? (Napisz **tak** lub **nie**)")
+
+    async def _handle_show_awailable(self, turn_context: TurnContext, user_id: str, params: dict) -> None:
+        user_tz = self._get_user_tz(user_id=user_id)
+        date_val = datetime.strptime(params.get("date"), "%Y-%m-%d").date()
+        time_start = datetime.strptime(params.get("time_start"), "%H:%M").time().replace(tzinfo=user_tz)
+        time_end = datetime.strptime(params.get("time_end"), "%H:%M").time().replace(tzinfo=user_tz)
+
+        # Pobieramy faktyczną rolę użytkownika z bazy (np. "staff" lub "student")
+        db_user = self.auth_service.get_user(user_id)
+        user_group = db_user.get("role", "student") if db_user else "student"
+
+        parkings_availability = self.reservation_service.get_all_parkings_availability(
+            date=date_val, time_start=time_start, time_end=time_end, user_group=user_group
+        )
+        
+        lines = [f"🅿️ *Wolne miejsca w dniu {date_val.strftime('%d.%m.%Y')} ({time_start.strftime('%H:%M')}–{time_end.strftime('%H:%M')}):*\n"]
+        for p in parkings_availability:
+            count = p["free_count"]
+            icon = "✅" if count > 0 else "❌"
+            lines.append(f"{icon} **{p['parking_name']}**: wolnych: **{count}**\n")
+
+        await turn_context.send_activity("\n".join(lines))

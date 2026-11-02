@@ -1,8 +1,12 @@
 import logging
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
+from postgrest.exceptions import APIError
 from supabase import Client
 from zoneinfo import ZoneInfo
 PL_TZ = ZoneInfo("Europe/Warsaw")
+
+class ReservationCancellationTooLateException(Exception):
+    """Raised when a reservation is within three hours of its start time."""
 
 class SpotNotFoundException(Exception):
     """Wyjątek rzucany, gdy brak wolnych miejsc."""
@@ -10,6 +14,10 @@ class SpotNotFoundException(Exception):
 
 class OccupiedSpotException(Exception):
     """Wyjątek rzucany, gdy miejsce zostało zajęte w ostatniej chwili."""
+    pass
+
+class UserReservationConflictException(Exception):
+    """Wyjątek rzucany, gdy użytkownik ma już rezerwację w tym terminie."""
     pass
 
 class ReservationService:
@@ -43,13 +51,7 @@ class ReservationService:
 
     def validate_user_parking_access(self, user_group: str, parking_id: str, start_time: datetime) -> bool:
         """Sprawdza uprawnienia użytkownika (RBAC) do konkretnego parkingu."""
-        # P_HW: tylko dla pracowników i doktorantów (staff, phd)
-        if parking_id == "P_HW" and user_group == "student":
-            return False
-            
-        # P_Pas (Pasaż) lub inne restrykcyjne: przykładowa reguła dla studenta w tygodniu
-        if parking_id in ["P_Pas", "P_D20D21"] and user_group == "student":
-            # Załóżmy, że student może w tygodniu w godzinach pracy tylko po 14:30
+        if parking_id in ["P_HW", "P_Pas", "P_D20D21"] and user_group == "student":
             if start_time.weekday() < 5 and start_time.time() < time(14, 30):
                 return False
 
@@ -165,6 +167,7 @@ class ReservationService:
         end: datetime, 
         attendees: tuple, 
         parking_id: str, 
+        parking_name: str,
         user_group: str,
         is_guest: bool = False,
         guest_name: str | None = None
@@ -181,6 +184,9 @@ class ReservationService:
         else:
             end = end.astimezone(PL_TZ)
 
+        if end <= start:
+            raise ValueError("Godzina zakończenia musi być późniejsza niż godzina rozpoczęcia.")
+
         # 2. Twarda walidacja godzin pracy (06:00 - 22:30)
         if not self.validate_parking_hours(start, end):
             raise ValueError("Rezerwacja jest możliwa wyłącznie w godzinach pracy parkingów: 06:00 – 22:30.")
@@ -192,6 +198,39 @@ class ReservationService:
         start_iso = start.isoformat()
         end_iso = end.isoformat()
         user_name, user_email = attendees
+        user_email = user_email.strip().lower() if user_email else None
+
+        if not is_guest:
+            overlapping_user_reservations = self.supabase.table("reservations") \
+                .select("id, is_guest") \
+                .eq("user_id", user_id) \
+                .eq("status", "active") \
+                .lt("start_time", end_iso) \
+                .gt("end_time", start_iso) \
+                .execute()
+
+            has_user_overlap = any(
+                not reservation.get("is_guest", False)
+                for reservation in overlapping_user_reservations.data
+            )
+
+            if not has_user_overlap and user_email:
+                overlapping_user_reservations = self.supabase.table("reservations") \
+                    .select("id, is_guest") \
+                    .eq("user_email", user_email) \
+                    .eq("status", "active") \
+                    .lt("start_time", end_iso) \
+                    .gt("end_time", start_iso) \
+                    .execute()
+                has_user_overlap = any(
+                    not reservation.get("is_guest", False)
+                    for reservation in overlapping_user_reservations.data
+                )
+
+            if has_user_overlap:
+                raise UserReservationConflictException(
+                    "Masz już aktywną rezerwację nachodzącą na ten termin."
+                )
 
         spots_res = self.supabase.table("parking_spots") \
             .select("*") \
@@ -223,6 +262,7 @@ class ReservationService:
             "user_name": user_name,
             "user_email": user_email,
             "parking_id": parking_id,
+            "parking_name": parking_name,
             "user_group": user_group,
             "spot_id": available_spot["id"],
             "start_time": start_iso,
@@ -232,7 +272,18 @@ class ReservationService:
             "guest_name": guest_name
         }
 
-        inserted = self.supabase.table("reservations").insert(insert_data).execute()
+        try:
+            inserted = self.supabase.table("reservations").insert(insert_data).execute()
+        except APIError as error:
+            if error.code == "23P01":
+                if error.message and "reservations_no_user_overlap" in error.message:
+                    raise UserReservationConflictException(
+                        "Masz już aktywną rezerwację nachodzącą na ten termin."
+                    ) from error
+                raise OccupiedSpotException(
+                    "Miejsce zostało zajęte przez inną rezerwację."
+                ) from error
+            raise
         
         if not inserted.data:
             return None
@@ -252,21 +303,17 @@ class ReservationService:
                 }
             }
         }
-    def get_upcoming_reservations(self, user_id: str, **kwargs) -> list:
-        """Pobiera nadchodzące aktywne rezerwacje użytkownika na podstawie jego adresu e-mail (odporne na zmianę ID sesji)."""
+    def get_upcoming_reservations(self, user_id: str, parking_name: str | None = None, **kwargs) -> list:
         now_iso = datetime.now(PL_TZ).isoformat()
         try:
-            # 1. Sprawdzamy e-mail powiązany z aktualnym user_id w tabeli users
             user_res = self.supabase.table("users").select("email").eq("user_id", user_id).execute()
             user_email = user_res.data[0]["email"] if user_res.data else None
 
-            # 2. Budujemy zapytanie do rezerwacji
             query = self.supabase.table("reservations") \
-                .select("id, start_time, end_time, spot_id, parking_id, is_guest, guest_name, parking_spots(spot_id)") \
+                .select("id, start_time, end_time, spot_id, parking_id, is_guest, guest_name, parking_spots(spot_id), parking_name") \
                 .eq("status", "active") \
                 .gte("end_time", now_iso)
 
-            # 3. Jeśli znamy e-mail, szukamy po nim (łączy wszystkie sesje!), w przeciwnym razie po user_id
             if user_email:
                 query = query.eq("user_email", user_email)
             else:
@@ -281,6 +328,10 @@ class ReservationService:
                     "id": str(r["id"]),
                     "start": {"dateTime": r["start_time"]},
                     "end": {"dateTime": r["end_time"]},
+                    "parking_id": r.get("parking_id"),
+                    "parking_name": r.get("parking_name"),
+                    "is_guest": r.get("is_guest", False),
+                    "guest_name": r.get("guest_name"),
                     "extendedProperties": {
                         "private": {
                             "spot_id": spot_num,
@@ -294,6 +345,21 @@ class ReservationService:
                 self.logger.error(f"Błąd podczas pobierania rezerwacji dla {user_id}: {e}")
             return []
 
+    def update_reservation_time(self, reservation_id: str, new_start: datetime, new_end: datetime) -> bool:
+        try:
+            self.supabase.table("reservations").update({
+                "start_time": new_start.isoformat(),
+                "end_time": new_end.isoformat(),
+                "reminder_status": "pending",
+                "reminder_claimed_at": None,
+                "reminder_sent_at": None,
+            }).eq("id", reservation_id).execute()
+            return True
+        except Exception as e:
+            if self.logger:
+                self.logger.error(f"Błąd podczas aktualizacji rezerwacji {reservation_id}: {e}")
+            return False
+
     def cancel_reservation(self, user_id: str, event_id: str) -> bool:
         """Anuluje rezerwację (soft-delete) opierając się na ID wydarzenia oraz e-mailu użytkownika."""
         try:
@@ -301,10 +367,8 @@ class ReservationService:
             user_res = self.supabase.table("users").select("email").eq("user_id", user_id).execute()
             user_email = user_res.data[0]["email"] if user_res.data else None
 
-            # 2. Budujemy zapytanie aktualizujące status na 'cancelled'
-            query = self.supabase.table("reservations") \
-                .update({"status": "cancelled"}) \
-                .eq("id", event_id)
+            # 2. Pobieramy godzinę rozpoczęcia tylko dla rezerwacji należącej do użytkownika
+            query = self.supabase.table("reservations").select("start_time").eq("id", event_id)
 
             # 3. Jeśli mamy e-mail, autoryzujemy po e-mailu (dzięki czemu skasujesz rezerwację z dowolnej sesji), w przeciwnym razie po user_id
             if user_email:
@@ -312,8 +376,38 @@ class ReservationService:
             else:
                 query = query.eq("user_id", user_id)
 
+            reservation_res = query.execute()
+            if not reservation_res.data:
+                return False
+
+            start_time = datetime.fromisoformat(
+                reservation_res.data[0]["start_time"].replace("Z", "+00:00")
+            )
+            if start_time.tzinfo is None:
+                start_time = start_time.replace(tzinfo=PL_TZ)
+            else:
+                start_time = start_time.astimezone(PL_TZ)
+
+            cancellation_cutoff = datetime.now(PL_TZ) + timedelta(hours=3)
+            if start_time < cancellation_cutoff:
+                raise ReservationCancellationTooLateException(
+                    "Anulowanie jest możliwe najpóźniej 3 godziny przed rozpoczęciem rezerwacji."
+                )
+
+            # Keep the cutoff in the update too, in case the deadline passes after the read.
+            query = self.supabase.table("reservations") \
+                .update({"status": "cancelled"}) \
+                .eq("id", event_id) \
+                .gte("start_time", cancellation_cutoff.isoformat())
+            if user_email:
+                query = query.eq("user_email", user_email)
+            else:
+                query = query.eq("user_id", user_id)
+
             res = query.execute()
-            return len(res.data) > 0
+            return bool(res.data)
+        except ReservationCancellationTooLateException:
+            raise
         except Exception as e:
             if self.logger:
                 self.logger.error(f"Błąd podczas anulowania rezerwacji {event_id}: {e}")

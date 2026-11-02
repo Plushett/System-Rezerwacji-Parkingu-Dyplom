@@ -15,7 +15,7 @@ Format API (score.py na endpoincie, patrz ~/Downloads/parser/azure/):
             cancel       -> {"cancel": bool}
 
 Błędy sieci/API (ParserApiError) nie są tu łapane — propagują się do
-wywołującego (MessageHandler.handle_message), którego zewnętrzny
+wywołującego (TeamsMessageHandler.handle_message), którego zewnętrzny
 except wyśle użytkownikowi komunikat o błędzie technicznym zamiast
 mylącego "nie rozpoznałem komendy".
 """

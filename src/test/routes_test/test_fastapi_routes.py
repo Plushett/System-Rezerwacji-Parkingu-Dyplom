@@ -1,35 +1,536 @@
 from pathlib import Path
 import sys
+import asyncio
+from datetime import date, datetime, timedelta
+from unittest.mock import AsyncMock, Mock
 
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from postgrest.exceptions import APIError
+import pytest
 
 
-SOURCE_DIR = Path(__file__).resolve().parents[2] / "parking-bot"
+SOURCE_DIR = Path(__file__).resolve().parents[2] / "parking_bot"
 sys.path.insert(0, str(SOURCE_DIR))
 
-from app import create_app
+from bot.teams_bot import TeamsBotApp
+from bot.teams_handler import TeamsMessageHandler
+from bot.session import Session
+import bot.teams_handler as teams_handler_module
+import language_processing.parser_mock as parser_mock
+from services.reservation_service import (
+    ReservationCancellationTooLateException,
+    ReservationService,
+    SpotNotFoundException,
+    UserReservationConflictException,
+)
 
 
-class InMemoryCalendarService:
-    def _load_parking_config(self):
-        return {"spots": [{"id": "A1"}]}
+class InMemoryQuery:
+    def __init__(self, table_name, database):
+        self.table_name = table_name
+        self.database = database
+        self.filters = []
+        self.selected_columns = None
+        self.insert_data = None
+        self.update_data = None
+
+    def select(self, columns):
+        self.selected_columns = columns
+        return self
+
+    def eq(self, column, value):
+        self.filters.append((column, value))
+        return self
+
+    def lt(self, column, value):
+        self.filters.append((column, "lt", value))
+        return self
+
+    def gt(self, column, value):
+        self.filters.append((column, "gt", value))
+        return self
+
+    def gte(self, column, value):
+        self.filters.append((column, "gte", value))
+        return self
+
+    def insert(self, data):
+        self.insert_data = data
+        return self
+
+    def update(self, data):
+        self.update_data = data
+        return self
+
+    def execute(self):
+        if self.insert_data is not None:
+            if self.database.insert_error:
+                raise self.database.insert_error
+            self.database.inserted_data.append(self.insert_data)
+            return type("Result", (), {"data": [{"id": "reservation-1", **self.insert_data}]})()
+
+        self.database.queries.append((self.table_name, self.selected_columns, self.filters))
+        if self.update_data is not None:
+            data = [
+                reservation
+                for reservation in self.database.reservations
+                if all(
+                    reservation.get(condition[0]) == condition[1]
+                    for condition in self.filters
+                    if len(condition) == 2
+                )
+            ]
+            for reservation in data:
+                reservation.update(self.update_data)
+            return type("Result", (), {"data": data})()
+
+        if self.table_name == "parking_spots":
+            data = self.database.parking_spots
+        elif self.table_name == "users":
+            data = self.database.users
+        elif self.table_name == "reservations" and self.selected_columns == "id, is_guest":
+            email_filter = next(
+                (values[0] for column, *values in self.filters if column == "user_email"),
+                None,
+            )
+            data = (
+                self.database.user_email_overlaps
+                if email_filter is not None
+                else self.database.user_id_overlaps
+            )
+        elif self.table_name == "reservations" and self.selected_columns == "start_time":
+            data = self.database.reservations
+        elif self.selected_columns == "id, is_guest":
+            email_filter = next(
+                (values[0] for column, *values in self.filters if column == "user_email"),
+                None,
+            )
+            data = (
+                self.database.user_email_overlaps
+                if email_filter is not None
+                else self.database.user_id_overlaps
+            )
+        else:
+            data = self.database.engaged_spots
+        return type("Result", (), {"data": data})()
 
 
-def test_fastapi_application_exposes_existing_routes_without_starting_external_services():
-    app = create_app(calendar_service=InMemoryCalendarService())
+class InMemorySupabase:
+    def __init__(
+        self,
+        parking_spots=None,
+        user_id_overlaps=None,
+        user_email_overlaps=None,
+        engaged_spots=None,
+        insert_error=None,
+        reservations=None,
+        users=None,
+    ):
+        self.parking_spots = parking_spots if parking_spots is not None else [
+            {"id": "spot-1", "spot_id": "A1"}
+        ]
+        self.user_id_overlaps = user_id_overlaps or []
+        self.user_email_overlaps = user_email_overlaps or []
+        self.engaged_spots = engaged_spots or []
+        self.reservations = reservations if reservations is not None else []
+        self.users = users if users is not None else [{"user_id": "teams-user", "email": "test@example.com"}]
+        self.insert_error = insert_error
+        self.inserted_data = []
+        self.queries = []
+
+    def table(self, table_name):
+        return InMemoryQuery(table_name, self)
+
+
+def test_teams_bot_exposes_message_endpoint():
+    app = FastAPI()
+    TeamsBotApp(
+        reservation_service=object(),
+        fastapi_app=app,
+        config={},
+        auth_service=object(),
+    )
     client = TestClient(app)
 
-    response = client.get("/api/spots")
+    response = client.post(
+        "/api/messages",
+        content="not json",
+        headers={"content-type": "text/plain"},
+    )
 
-    assert response.status_code == 200
-    assert response.json() == [{"id": "A1"}]
+    assert response.status_code == 415
 
 
-def test_fastapi_application_uses_the_original_oauth_route():
-    app = create_app(auth_service=type("AuthService", (), {"start_auth": lambda self, user_id, channel_id: "https://example.test/consent"})())
-    client = TestClient(app)
+def test_create_reservation_does_not_filter_parking_spots_by_missing_parking_name():
+    supabase = InMemorySupabase()
+    service = ReservationService(supabase_client=supabase, logger=None)
 
-    response = client.get("/auth", follow_redirects=False)
+    event = service.create_reservation(
+        user_id="teams-user",
+        start=datetime.fromisoformat("2026-10-24T18:00:00+02:00"),
+        end=datetime.fromisoformat("2026-10-24T20:00:00+02:00"),
+        attendees=("Test User", "test@example.com"),
+        parking_id="P_Pas",
+        parking_name="Parking przy pasażu",
+        user_group="staff",
+    )
 
-    assert response.status_code == 302
-    assert response.headers["location"] == "https://example.test/consent"
+    assert event["extendedProperties"]["private"]["spot_id"] == "A1"
+    parking_spot_query = next(
+        query for query in supabase.queries if query[0] == "parking_spots"
+    )
+    assert ("parking_id", "P_Pas") in parking_spot_query[2]
+    assert ("is_active", True) in parking_spot_query[2]
+    assert all(column != "parking_name" for column, *_ in parking_spot_query[2])
+
+
+def test_create_reservation_rejects_user_overlap_before_spot_selection():
+    supabase = InMemorySupabase(
+        user_id_overlaps=[{"id": "existing-reservation"}]
+    )
+    service = ReservationService(supabase_client=supabase, logger=None)
+
+    with pytest.raises(UserReservationConflictException):
+        service.create_reservation(
+            user_id="teams-user",
+            start=datetime.fromisoformat("2026-10-24T18:00:00+02:00"),
+            end=datetime.fromisoformat("2026-10-24T20:00:00+02:00"),
+            attendees=("Test User", "test@example.com"),
+            parking_id="P_Pas",
+            parking_name="Parking przy pasażu",
+            user_group="staff",
+        )
+    assert not any(query[0] == "parking_spots" for query in supabase.queries)
+    assert supabase.inserted_data == []
+
+
+def test_create_reservation_rejects_when_all_spots_are_occupied():
+    supabase = InMemorySupabase(engaged_spots=[{"spot_id": "spot-1"}])
+    service = ReservationService(supabase_client=supabase, logger=None)
+
+    with pytest.raises(SpotNotFoundException):
+        service.create_reservation(
+            user_id="teams-user",
+            start=datetime.fromisoformat("2026-10-24T18:00:00+02:00"),
+            end=datetime.fromisoformat("2026-10-24T20:00:00+02:00"),
+            attendees=("Test User", "test@example.com"),
+            parking_id="P_Pas",
+            parking_name="Parking przy pasażu",
+            user_group="staff",
+        )
+    assert supabase.inserted_data == []
+
+
+def test_create_reservation_rejects_email_overlap_for_same_person():
+    supabase = InMemorySupabase(user_email_overlaps=[{"id": "existing-reservation"}])
+    service = ReservationService(supabase_client=supabase, logger=None)
+
+    with pytest.raises(UserReservationConflictException):
+        service.create_reservation(
+            user_id="new-teams-user-id",
+            start=datetime.fromisoformat("2026-10-24T18:00:00+02:00"),
+            end=datetime.fromisoformat("2026-10-24T20:00:00+02:00"),
+            attendees=("Test User", " TEST@EXAMPLE.COM "),
+            parking_id="P_Pas",
+            parking_name="Parking przy pasażu",
+            user_group="staff",
+        )
+
+    assert any(
+        ("user_email", "test@example.com") in query[2]
+        for query in supabase.queries
+        if query[0] == "reservations"
+    )
+
+
+def test_create_guest_reservation_allows_overlap_with_requesting_user():
+    supabase = InMemorySupabase(
+        user_id_overlaps=[{"id": "existing-reservation"}],
+        user_email_overlaps=[{"id": "existing-reservation"}],
+    )
+    service = ReservationService(supabase_client=supabase, logger=None)
+
+    event = service.create_reservation(
+        user_id="teams-user",
+        start=datetime.fromisoformat("2026-10-24T18:00:00+02:00"),
+        end=datetime.fromisoformat("2026-10-24T20:00:00+02:00"),
+        attendees=("Test User", "test@example.com"),
+        parking_id="P_Pas",
+        parking_name="Parking przy pasażu",
+        user_group="staff",
+        is_guest=True,
+        guest_name="Guest User",
+    )
+
+    assert event is not None
+    assert supabase.inserted_data[0]["is_guest"] is True
+    assert supabase.inserted_data[0]["guest_name"] == "Guest User"
+    assert not any(
+        query[0] == "reservations" and query[1] == "id, is_guest"
+        for query in supabase.queries
+    )
+
+
+def test_create_personal_reservation_ignores_overlapping_guest_reservation():
+    guest_reservation = {"id": "guest-reservation", "is_guest": True}
+    supabase = InMemorySupabase(
+        user_id_overlaps=[guest_reservation],
+        user_email_overlaps=[guest_reservation],
+    )
+    service = ReservationService(supabase_client=supabase, logger=None)
+
+    event = service.create_reservation(
+        user_id="teams-user",
+        start=datetime.fromisoformat("2026-10-24T18:00:00+02:00"),
+        end=datetime.fromisoformat("2026-10-24T20:00:00+02:00"),
+        attendees=("Test User", "test@example.com"),
+        parking_id="P_Pas",
+        parking_name="Parking przy pasażu",
+        user_group="staff",
+    )
+
+    assert event is not None
+    assert supabase.inserted_data[0]["is_guest"] is False
+
+
+def test_create_reservation_maps_database_user_overlap_race_to_domain_error():
+    supabase = InMemorySupabase(
+        insert_error=APIError(
+            {
+                "code": "23P01",
+                "message": 'conflicting key violates exclusion constraint "reservations_no_user_overlap"',
+            }
+        )
+    )
+    service = ReservationService(supabase_client=supabase, logger=None)
+
+    with pytest.raises(UserReservationConflictException):
+        service.create_reservation(
+            user_id="teams-user",
+            start=datetime.fromisoformat("2026-10-24T18:00:00+02:00"),
+            end=datetime.fromisoformat("2026-10-24T20:00:00+02:00"),
+            attendees=("Test User", "test@example.com"),
+            parking_id="P_Pas",
+            parking_name="Parking przy pasażu",
+            user_group="staff",
+        )
+
+
+def _freeze_service_clock(monkeypatch, fixed_now):
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_now.astimezone(tz) if tz else fixed_now.replace(tzinfo=None)
+
+    monkeypatch.setattr(
+        sys.modules["services.reservation_service"],
+        "datetime",
+        FrozenDateTime,
+    )
+
+
+def test_cancel_reservation_is_rejected_within_three_hours_of_start(monkeypatch):
+    now = datetime.fromisoformat("2026-10-24T12:00:00+02:00")
+    _freeze_service_clock(monkeypatch, now)
+    reservation = {
+        "id": "reservation-1",
+        "user_id": "teams-user",
+        "user_email": "test@example.com",
+        "start_time": (now + timedelta(hours=2, minutes=59)).isoformat(),
+        "status": "active",
+    }
+    supabase = InMemorySupabase(reservations=[reservation])
+    service = ReservationService(supabase_client=supabase, logger=None)
+
+    with pytest.raises(ReservationCancellationTooLateException):
+        service.cancel_reservation(user_id="teams-user", event_id="reservation-1")
+
+    assert reservation["status"] == "active"
+    assert not any(
+        query[0] == "reservations" and query[1] is None
+        for query in supabase.queries
+    )
+
+
+def test_cancel_reservation_is_allowed_exactly_three_hours_before_start(monkeypatch):
+    now = datetime.fromisoformat("2026-10-24T12:00:00+02:00")
+    _freeze_service_clock(monkeypatch, now)
+    reservation = {
+        "id": "reservation-1",
+        "user_id": "teams-user",
+        "user_email": "test@example.com",
+        "start_time": (now + timedelta(hours=3)).isoformat(),
+        "status": "active",
+    }
+    supabase = InMemorySupabase(reservations=[reservation])
+    service = ReservationService(supabase_client=supabase, logger=None)
+
+    assert service.cancel_reservation(user_id="teams-user", event_id="reservation-1")
+
+    assert reservation["status"] == "cancelled"
+    update_query = next(
+        query
+        for query in supabase.queries
+        if query[0] == "reservations" and query[1] is None
+    )
+    assert ("start_time", "gte", (now + timedelta(hours=3)).isoformat()) in update_query[2]
+
+
+def test_parser_prompts_for_date_when_occupancy_prediction_date_is_missing():
+    intent = parser_mock.parse(
+        "Przewidź obłożenie parkingu",
+        reference_date=date(2026, 11, 2),
+    )
+
+    assert intent.type == "predict_occupancy"
+    assert intent.params["date"] == (None, 0.0)
+    assert parser_mock.parse_single(
+        "date",
+        "2026-11-03",
+        reference_date=date(2026, 11, 2),
+    ) == ("2026-11-03", 0.9)
+
+
+@pytest.mark.parametrize(
+    ("weekday_name", "expected_date"),
+    [
+        ("poniedzialek", "2026-11-02"),
+        ("wtorek", "2026-11-03"),
+        ("sroda", "2026-11-04"),
+        ("czwartek", "2026-11-05"),
+        ("piatek", "2026-11-06"),
+        ("sobota", "2026-11-07"),
+        ("niedziela", "2026-11-08"),
+        ("poniedziałek", "2026-11-02"),
+        ("środa", "2026-11-04"),
+        ("piątek", "2026-11-06"),
+    ],
+)
+def test_parser_resolves_polish_weekday_to_nearest_upcoming_reservation_date(
+    weekday_name,
+    expected_date,
+):
+    intent = parser_mock.parse(
+        f"Chcę rezerwację w {weekday_name}",
+        reference_date=date(2026, 11, 2),
+    )
+
+    assert intent.type == "reserve_spot"
+    assert intent.params["date"] == (expected_date, 0.9)
+
+
+def test_occupancy_prediction_handler_formats_model_result(monkeypatch):
+    predictor = Mock()
+    predictor.predict_occupancy.return_value = 0.68
+    monkeypatch.setattr(
+        teams_handler_module,
+        "ParkingPredictor",
+        lambda: predictor,
+    )
+    handler = TeamsMessageHandler(
+        reservation_service=Mock(),
+        auth_service=Mock(),
+        logger=None,
+    )
+    turn_context = Mock()
+    turn_context.send_activity = AsyncMock()
+
+    asyncio.run(
+        handler._handle_action(
+            "predict_occupancy",
+            {"date": "2026-11-03", "is_event": True},
+            turn_context,
+            "teams-user",
+            {},
+        )
+    )
+
+    predictor.predict_occupancy.assert_called_once_with(
+        target_date=date(2026, 11, 3),
+        is_event=True,
+    )
+    message = turn_context.send_activity.await_args.args[0]
+    assert "03.11.2026" in message
+    assert "🟡 **68%** (umiarkowane)" in message
+    assert "dzień wydarzenia" in message
+
+
+def test_handler_sends_confirmation_email_after_user_consent(monkeypatch):
+    email_sender = Mock(return_value=True)
+    monkeypatch.setattr(teams_handler_module, "send_reservation_email", email_sender)
+    auth_service = Mock()
+    auth_service.is_user_registered.return_value = True
+    auth_service.get_user.return_value = {"email": "user@example.com"}
+    handler = TeamsMessageHandler(
+        reservation_service=Mock(),
+        auth_service=auth_service,
+        logger=Mock(),
+    )
+    handler.sessions["teams-user"] = Session(
+        intent_type="reserve_spot",
+        collected_params={
+            "spot": "A1",
+            "parking_name": "Parking PWr",
+            "day": "poniedziałek 02.11",
+            "time_start": "09:00",
+            "time_end": "11:00",
+        },
+        pending_param="awaiting_email_consent",
+        required_params=["awaiting_email_consent"],
+        created_at=datetime.now(),
+    )
+    activity = Mock()
+    activity.from_property.id = "teams-user"
+    activity.from_property.name = "User"
+    activity.from_property.role = "user"
+    activity.text = "tak"
+    activity.timestamp = None
+    turn_context = Mock()
+    turn_context.activity = activity
+    turn_context.send_activity = AsyncMock()
+
+    asyncio.run(handler.handle_message(turn_context, config={}))
+
+    email_sender.assert_called_once()
+    assert email_sender.call_args.kwargs["to_email"] == "user@example.com"
+    assert not handler.sessions
+    assert "Wysłano potwierdzenie" in turn_context.send_activity.await_args.args[0]
+
+
+def test_guest_booking_reports_no_spots_before_prompting_for_guest_name():
+    reservation_service = Mock()
+    reservation_service.list_available_spots.side_effect = SpotNotFoundException(
+        "Brak wolnych miejsc"
+    )
+    auth_service = Mock()
+    auth_service.get_user.return_value = {"role": "staff"}
+    handler = TeamsMessageHandler(
+        reservation_service=reservation_service,
+        auth_service=auth_service,
+        logger=None,
+    )
+    turn_context = Mock()
+    turn_context.send_activity = AsyncMock()
+
+    asyncio.run(
+        handler._handle_reserve(
+            turn_context=turn_context,
+            user_metadata={
+                "user_name": "Test User",
+                "user_email": "test@example.com",
+            },
+            params={
+                "date": "2026-10-24",
+                "time_start": "10:00",
+                "time_end": "13:00",
+                "parking_id": "P_Pas",
+                "is_guest": True,
+            },
+            user_id="teams-user",
+        )
+    )
+
+    reservation_service.list_available_spots.assert_called_once()
+    reservation_service.create_reservation.assert_not_called()
+    assert "Brak wolnych miejsc" in turn_context.send_activity.await_args.args[0]

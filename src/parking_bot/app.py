@@ -1,20 +1,15 @@
-import os
+import asyncio
 import logging
-from fastapi import FastAPI, logger
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from supabase import create_client, Client
-import supabase
 
 from config import settings as conf
 
-# Routery aplikacji
-from routes.admin_routes import create_admin_router
-from routes.auth_routes import create_auth_router
 from services.auth_service import AuthService
 from services.reservation_service import ReservationService
+from services.reservation_reminder_service import ReservationReminderService
 from bot.teams_bot import TeamsBotApp
-# Tutaj w przyszłości zaimportujesz inicjalizację swojego bota Teams (np. z folderu bot)
-# from bot.teams_bot import init_teams_bot
 
 
 def create_app() -> FastAPI:
@@ -39,50 +34,51 @@ def create_app() -> FastAPI:
 
             config = conf.get_config()
 
-            os.environ["OAUTHLIB_INSECURE_TRANSPORT"] = "1"
-
-            # Pobieramy adres (np. z Rendera)
-            base_url = config.get("RENDER_URL") or config.get("NGROK_URL") or "http://localhost:8000"
-
             # Inicjalizacja klienta Supabase
             supabase_url = config.get("SUPABASE_URL")
             supabase_key = config.get("SUPABASE_KEY")
             supabase_client: Client = create_client(supabase_url, supabase_key)
 
             # Inicjalizacja serwisów
-            #auth_service = AuthService(base_url, logger=logger)
-            auth_service = AuthService(supabase_client=supabase_client, logger=logger)  # Zmieniono 'supabase' na 'supabase_client'
+            auth_service = AuthService(supabase_client=supabase_client, logger=logger)
             reservation_service = ReservationService(supabase_client=supabase_client, logger=logger)
+            reminder_service = ReservationReminderService(
+                supabase_client=supabase_client,
+                logger=logger,
+            )
 
-            teams_bot_app = TeamsBotApp(
+            TeamsBotApp(
                 reservation_service=reservation_service,
                 fastapi_app=app,
                 config=config,
                 auth_service=auth_service,
                 logger=logger
             )
-            
-            # TODO: Tutaj w przyszłości zainicjalizujesz bota Teams (Bot Framework Adapter / Bot Framework App),
-            # który będzie obsługiwał wiadomości z czatu Teams.
-            # teams_bot = init_teams_bot(reservation_service=reservation_service, config=config, logger=logger)
-            # app.state.teams_bot = teams_bot
 
             # Zapisanie serwisów w stanie aplikacji (app.state)
             app.state.auth_service = auth_service
             app.state.reservation_service = reservation_service
-
-            # 3. Rejestracja routerów
-            app.include_router(create_auth_router(auth_service), prefix="/auth")
-            app.include_router(create_admin_router(reservation_service), prefix="/admin")
-
-            # TODO: Tutaj dodasz w przyszłości router/endpoint dla Teams, np.:
-            # app.include_router(create_teams_router(teams_bot), prefix="/api")
+            app.state.reservation_reminder_service = reminder_service
+            app.state.reservation_reminder_task = asyncio.create_task(
+                reminder_service.run(),
+                name="reservation-reminders",
+            )
 
             logger.info("ParkBot successfully initialized for Teams with Supabase.")
 
         except Exception as e:
             print(f"Error starting ParkBot application: {e}")
             raise e
+
+    @app.on_event("shutdown")
+    async def shutdown_event():
+        reminder_task = getattr(app.state, "reservation_reminder_task", None)
+        if reminder_task:
+            reminder_task.cancel()
+            try:
+                await reminder_task
+            except asyncio.CancelledError:
+                pass
 
     return app
 

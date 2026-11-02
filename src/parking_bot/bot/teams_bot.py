@@ -5,7 +5,7 @@ from botbuilder.schema import Activity
 
 from services.reservation_service import ReservationService
 from services.auth_service import AuthService
-from bot.teams_handler import TeamsMessageHandler  # Importujemy osobny handler
+from bot.teams_handler import TeamsMessageHandler
 
 
 class TeamsBotApp:
@@ -27,7 +27,7 @@ class TeamsBotApp:
         )
         self.adapter = BotFrameworkAdapter(self.adapter_settings)
         
-        # Inicjalizacja handlera wiadomości (dokładnie tak jak w Slacku)
+        # Inicjalizacja handlera wiadomości
         self.handler = TeamsMessageHandler(
             reservation_service=reservation_service,
             auth_service=auth_service,

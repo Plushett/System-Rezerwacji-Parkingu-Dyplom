@@ -10,21 +10,56 @@ def parse(text: str, reference_date: date | None = None) -> Intent | None:
     if any(word in text_lower for word in ["usuń rezerwację", "skasuj", "anuluj rezerwację", "usun", "anuluj"]):
         return Intent(
             type="delete_reservation",
-            params={"reservation_id": (1, 0.9)}  # Domyślnie wskaże pierwszą z listy lub poprosi o numer
+            params={"reservation_id": (1, 0.9)}
         )
 
-    # 2. Listowanie rezerwacji ("pokaż rezerwacje", "moje rezerwacje", "lista")
+    if any(keyword in text_lower for keyword in ["edytuj", "zmień", "przestaw", "zmiana"]):
+        number_match = re.search(r'\b(?:nr|numer)?\s*(\d+)\b', text_lower)
+        reservation_index = int(number_match.group(1)) if number_match else None
+
+        return Intent(
+            type="edit_reservation",
+            params={
+                "reservation_index": (reservation_index, 0.9 if reservation_index else 0.0),
+            }
+        )
+
+    # 2. Listowanie rezerwacji
     if any(word in text_lower for word in ["pokaż rezerwacje", "moje rezerwacje", "lista", "sprawdź rezerwacje", "pokaz", "wypisz", "sprawdz"]):
         return Intent(
             type="list_reservations",
             params={}
         )
 
-    # 3. Sprawdzanie wolnych miejsc ("wolne miejsca", "co jest wolne", "parking jutro")
+    #Regulamin
+    if any(word in text_lower for word in ["regulamin", "zasady", "reguły"]):
+        return Intent(
+            type="show_rules",
+            params={}
+        )
+
+    if any(
+        keyword in text_lower
+        for keyword in ["prognoz", "przewid", "obłożen", "oblozen", "zajętoś", "zajetos", "zajet", "zajęt"]
+    ):
+        target_date = _get_explicit_date(text_lower, ref_date)
+        is_event = any(
+            event_word in text_lower
+            for event_word in ["event", "wydarzen", "imprez"]
+        )
+        return Intent(
+            type="predict_occupancy",
+            params={
+                "date": (target_date, 0.9 if target_date is not None else 0.0),
+                "is_event": (is_event, 0.9),
+            },
+        )
+
+    # 3. Sprawdzanie wolnych miejsc
     if "wolne" in text_lower or "jakie miejsca" in text_lower or "sprawdź" in text_lower:
         start_time, end_time = _get_times(text_lower)
         parking_id = _get_parking_id(text_lower)
-        
+
         params = {
             "date": (_get_date_offset(text_lower, ref_date), 0.9),
             "time_start": (start_time or "06:00", 0.9),
@@ -38,47 +73,64 @@ def parse(text: str, reference_date: date | None = None) -> Intent | None:
             params=params
         )
 
-    # 4. Rezerwacja miejsca ("zarezerwuj", "parking", "miejsce")
-    if "zarezerwuj" in text_lower or "parking" in text_lower or "miejsce" in text_lower:
-        # Próba wyłapania rozmiaru
-        size = "standardowe"
-        if "duże" in text_lower or "standard" in text_lower:
-            size = "standardowe"
-        elif "małe" in text_lower or "kompakt" in text_lower:
-            size = "małe"
-        elif "niepełnosprawnych" in text_lower or "♿" in text_lower:
-            size = "dla niepełnosprawnych"
+    # 4. Rezerwacja miejsca
+    has_weekday = _get_weekday(text_lower) is not None
+    if (
+        "zarezerwuj" in text_lower
+        or "parking" in text_lower
+        or "miejsce" in text_lower
+        or ("rezerw" in text_lower and has_weekday)
+    ):
+        is_guest = "gość" in text_lower or "gościa" in text_lower or "dla gościa" in text_lower
+        guest_name = None
+        if is_guest:
+            guest_match = re.search(r'(?:gościa|goscia|gość|gosc)\s+([A-ZŁŚĆŹŻĄĘÓŃ][a-ząćęłńóśźż]+(?:\s+[A-ZŁŚĆŹŻĄĘÓŃ][a-ząćęłńóśźż]+)?)', text)
+            if guest_match:
+                guest_name = guest_match.group(1)
 
         start_time, end_time = _get_times(text_lower)
-        parking_id = _get_parking_id(text_lower) or "P_Pol"  # Domyślnie Polinka, jeśli nie podano innego
+        parking_id = _get_parking_id(text_lower) or "P_Pol"
+
+        params = {
+            "date": (_get_date_offset(text_lower, ref_date), 0.9),
+            "time_start": (start_time or "06:00", 0.9),
+            "time_end": (end_time or "22:30", 0.9),
+            "parking_id": (parking_id, 0.9),
+            "is_guest": (is_guest, 0.9)
+        }
+        if guest_name:
+            params["guest_name"] = (guest_name, 0.9)
 
         return Intent(
             type="reserve_spot",
-            params={
-                "date": (_get_date_offset(text_lower, ref_date), 0.9),
-                "time_start": (start_time or "06:00", 0.9),
-                "time_end": (end_time or "22:30", 0.9),
-                "size": (size, 0.9),
-                "parking_id": (parking_id, 0.9)
-            }
+            params=params
         )
 
     return None
 
 def parse_single(param: str, text: str, reference_date: date | None = None) -> ParamValue:
     text_lower = text.lower().strip()
-    if param == "size":
-        if "małe" in text_lower or "kompakt" in text_lower:
-            return ("małe", 0.9)
-        if "niepełnosprawnych" in text_lower:
-            return ("dla niepełnosprawnych", 0.9)
-        return ("standardowe", 0.9)
-    
-    if param == "reservation_id":
+    ref_date = reference_date or date.today()
+
+    if param in ["reservation_index", "reservation_id"]:
         nums = re.findall(r'\d+', text_lower)
         if nums:
             return (int(nums[0]), 0.9)
         return (1, 0.9)
+
+    if param == "date":
+        target_date = _get_explicit_date(text_lower, ref_date)
+        return (target_date, 0.9) if target_date is not None else (None, 0.0)
+
+    if param in ["time_start", "time_end"]:
+        time_match = re.search(r'\b(\d{1,2})(?::(\d{2}))?\b', text_lower)
+        if time_match:
+            h, m = time_match.groups()
+            return (f"{int(h):02d}:{m or '00'}", 0.9)
+        return (text_lower, 0.8)
+
+    if param == "guest_name":
+        return (text.strip(), 0.9)
 
     return (text_lower, 0.8)
 
@@ -91,14 +143,59 @@ def parse_cancel(text: str) -> bool:
     return any(word in text_lower for word in ["anuluj", "rezygnuj", "przestań", "nic"])
 
 def _get_date_offset(text: str, ref_date: date) -> str:
+    return _get_explicit_date(text, ref_date) or ref_date.strftime("%Y-%m-%d")
+
+
+def _get_explicit_date(text: str, ref_date: date) -> str | None:
+    if "pojutrze" in text:
+        return (ref_date + timedelta(days=2)).strftime("%Y-%m-%d")
     if "jutro" in text:
         return (ref_date + timedelta(days=1)).strftime("%Y-%m-%d")
-    elif "pojutrze" in text:
-        return (ref_date + timedelta(days=2)).strftime("%Y-%m-%d")
-    return ref_date.strftime("%Y-%m-%d")
+    if "dziś" in text or "dzisiaj" in text:
+        return ref_date.strftime("%Y-%m-%d")
+
+    weekday = _get_weekday(text)
+    if weekday is not None:
+        days_until = (weekday - ref_date.weekday()) % 7
+        return (ref_date + timedelta(days=days_until)).isoformat()
+
+    iso_match = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", text)
+    if iso_match:
+        try:
+            return datetime.strptime(iso_match.group(1), "%Y-%m-%d").date().isoformat()
+        except ValueError:
+            return None
+
+    local_match = re.search(r"\b(\d{1,2})[./](\d{1,2})(?:[./](\d{4}))?\b", text)
+    if local_match:
+        day, month, year = local_match.groups()
+        try:
+            parsed_date = date(int(year) if year else ref_date.year, int(month), int(day))
+            return parsed_date.isoformat()
+        except ValueError:
+            return None
+
+    return None
+
+
+def _get_weekday(text: str) -> int | None:
+    weekdays = {
+        0: ("poniedzialek", "poniedziałek"),
+        1: ("wtorek",),
+        2: ("sroda", "środa"),
+        3: ("czwartek",),
+        4: ("piatek", "piątek"),
+        5: ("sobota",),
+        6: ("niedziela",),
+    }
+
+    for weekday, names in weekdays.items():
+        if any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text) for name in names):
+            return weekday
+    return None
+
 
 def _get_parking_id(text: str) -> str | None:
-    """Rozpoznaje identyfikator parkingu na podstawie słów kluczowych w tekście."""
     if "pasaż" in text or "pasaz" in text or "pasażu" in text or "pasazu" in text:
         return "P_Pas"
     elif "hoene" in text or "wrońskiego" in text or "wronskiego" in text or "hw" in text:
@@ -112,21 +209,14 @@ def _get_parking_id(text: str) -> str | None:
     return None
 
 def _get_times(text: str) -> tuple[str | None, str | None]:
-    """Wyciąga godziny rozpoczęcia i zakończenia z tekstu (np. '16-20', 'od 16 do 20')."""
-    # Wzorzec typu "od 16 do 20" lub "od 16:00 do 20:30"
     match_od_do = re.search(r'od\s+(\d{1,2})(?::(\d{2}))?\s+do\s+(\d{1,2})(?::(\d{2}))?', text)
     if match_od_do:
         h1, m1, h2, m2 = match_od_do.groups()
-        start = f"{int(h1):02d}:{m1 or '00'}"
-        end = f"{int(h2):02d}:{m2 or '00'}"
-        return start, end
+        return f"{int(h1):02d}:{m1 or '00'}", f"{int(h2):02d}:{m2 or '00'}"
 
-    # Wzorzec typu "16-20", "16:00-20:00"
     match_range = re.search(r'\b(\d{1,2})(?::(\d{2}))?\s*[-–]\s*(\d{1,2})(?::(\d{2}))?\b', text)
     if match_range:
         h1, m1, h2, m2 = match_range.groups()
-        start = f"{int(h1):02d}:{m1 or '00'}"
-        end = f"{int(h2):02d}:{m2 or '00'}"
-        return start, end
+        return f"{int(h1):02d}:{m1 or '00'}", f"{int(h2):02d}:{m2 or '00'}"
 
     return None, None

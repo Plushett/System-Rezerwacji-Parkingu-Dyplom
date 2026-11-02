@@ -4,23 +4,15 @@ from typing import Literal
 
 from config.settings import PL_TZ
 
-IntentType = Literal["list_reservations", "delete_reservation", "reserve_spot", "show_available"]
-
-SpotSize = Literal["small", "large", "disabled", "any"]
-
-# Mapowanie rozmiaru z parsera na typ miejsca z parking_config.json;
-# "any" i None → brak filtra (dowolne miejsce)
-SIZE_TO_SPOT_TYPE: dict[str, str] = {
-    "small": "compact",
-    "large": "standard",
-    "disabled": "accessible",
-}
-
-SPOT_TYPE_PL: dict[str, str] = {
-    "compact": "małe",
-    "standard": "duże",
-    "accessible": "dla niepełnosprawnych",
-}
+IntentType = Literal[
+    "list_reservations",
+    "delete_reservation",
+    "reserve_spot",
+    "show_available",
+    "show_rules",
+    "edit_reservation",
+    "predict_occupancy",
+]
 
 # Poniżej tego progu pewności parametr traktowany jest jako brakujący
 CONFIDENCE_THRESHOLD = 0.6
@@ -45,7 +37,6 @@ class ReserveSpotParams:
     date: ParamValue = (None, 0.0)  # format: YYYY-MM-DD
     time_start: ParamValue = (None, 0.0)  # format: HH:MM
     time_end: ParamValue = (None, 0.0)  # format: HH:MM
-    size: ParamValue = (None, 0.0)
 
 
 @dataclass
@@ -54,7 +45,6 @@ class ShowAvailableParams:
     time_start: ParamValue = (None, 0.0)  # format: HH:MM
     time_end: ParamValue = (None, 0.0)  # format: HH:MM
     duration: ParamValue = (None, 0.0)  # w minutach, np. 120
-    size: ParamValue = (None, 0.0)
 
 
 @dataclass
@@ -65,9 +55,12 @@ class Intent:
 
 REQUIRED_PARAMS: dict[str, list[str]] = {
     "list_reservations": [],
+    "edit_reservation": ["reservation_index", "date", "time_start", "time_end"],
     "delete_reservation": [],  # logika warunkowa w handlerze
     "reserve_spot": ["date", "time_start", "time_end"],
     "show_available": [],  # logika w handlerze
+    "show_rules": [],
+    "predict_occupancy": ["date"],
 }
 
 PARAM_QUESTIONS: dict[str, dict[str, str]] = {
@@ -75,7 +68,6 @@ PARAM_QUESTIONS: dict[str, dict[str, str]] = {
         "date": "Na kiedy chcesz zarezerwować? (np. jutro, piątek, 24.06)",
         "time_start": "Od której godziny? (np. 10:00)",
         "time_end": "Do której godziny? (np. 14:00)",
-        "size": "Jaki rozmiar miejsca? (małe/duże/dla niepełnosprawnych/dowolne)",
     },
     "delete_reservation": {
         "date": "Z którego dnia chcesz usunąć rezerwację? (np. jutro, 24.06)",
@@ -87,6 +79,16 @@ PARAM_QUESTIONS: dict[str, dict[str, str]] = {
         "time_start": "Od której godziny? (np. 10:00)",
         "time_end": "Do której godziny? (np. 14:00)",
         "duration": "Na jak długo? (np. 2 godziny, 30 minut)",
+    },
+    "edit_reservation": {
+        "reservation_index": "Podaj numer rezerwacji, którą chcesz edytować:",
+        "date": "Podaj nowy dzień dla rezerwacji (np. jutro, 2026-10-23):",
+        "time_start": "Podaj nową godzinę rozpoczęcia (np. 12:00):",
+        "time_end": "Podaj nową godzinę zakończenia (np. 14:00):"
+    },
+    "show_rules": {},
+    "predict_occupancy": {
+        "date": "Na jaki dzień przewidzieć obłożenie? (np. jutro, 2026-11-03)",
     },
 }
 
