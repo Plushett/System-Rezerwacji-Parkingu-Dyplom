@@ -74,17 +74,27 @@ def parse(text: str, reference_date: date | None = None) -> Intent | None:
         )
 
     # 4. Rezerwacja miejsca
+    guest_marker = re.search(r"(?<!\w)(?:gość|gościa|gosc|goscia)(?!\w)", text_lower) is not None
     has_weekday = _get_weekday(text_lower) is not None
     if (
         "zarezerwuj" in text_lower
         or "parking" in text_lower
         or "miejsce" in text_lower
-        or ("rezerw" in text_lower and has_weekday)
+        or (
+            "rezerw" in text_lower
+            and (has_weekday or _get_explicit_date(text_lower, ref_date) is not None or guest_marker)
+        )
     ):
-        is_guest = "gość" in text_lower or "gościa" in text_lower or "dla gościa" in text_lower
+        is_guest = guest_marker
         guest_name = None
         if is_guest:
-            guest_match = re.search(r'(?:gościa|goscia|gość|gosc)\s+([A-ZŁŚĆŹŻĄĘÓŃ][a-ząćęłńóśźż]+(?:\s+[A-ZŁŚĆŹŻĄĘÓŃ][a-ząćęłńóśźż]+)?)', text)
+            guest_match = re.search(
+                r"(?:gościa|goscia|gość|gosc)\s+"
+                r"([A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż]+"
+                r"(?:\s+[A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż]+)?)",
+                text,
+                re.IGNORECASE,
+            )
             if guest_match:
                 guest_name = guest_match.group(1)
 
@@ -93,8 +103,8 @@ def parse(text: str, reference_date: date | None = None) -> Intent | None:
 
         params = {
             "date": (_get_date_offset(text_lower, ref_date), 0.9),
-            "time_start": (start_time or "06:00", 0.9),
-            "time_end": (end_time or "22:30", 0.9),
+            "time_start": (start_time, 0.9 if start_time else 0.0),
+            "time_end": (end_time, 0.9 if end_time else 0.0),
             "parking_id": (parking_id, 0.9),
             "is_guest": (is_guest, 0.9)
         }

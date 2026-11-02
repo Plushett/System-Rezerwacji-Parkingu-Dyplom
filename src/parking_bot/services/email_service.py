@@ -37,11 +37,16 @@ def send_reservation_email(
     day: str,
     time_start: str,
     time_end: str,
+    guest_name: str | None = None,
     logger: logging.Logger | None = None,
 ) -> bool:
     body = (
         "Cześć!\n\n"
         "Potwierdzamy rezerwację miejsca parkingowego na Politechnice Wrocławskiej.\n\n"
+    )
+    if guest_name:
+        body += f"Rezerwacja dla gościa: {guest_name}\n"
+    body += (
         f"Data: {day}\n"
         f"Godziny: {time_start} – {time_end}\n"
         f"Parking: {parking_name}\n"
@@ -63,12 +68,17 @@ def send_reservation_reminder(
     day: str,
     time_start: str,
     time_end: str,
+    guest_name: str | None = None,
     logger: logging.Logger | None = None,
 ) -> bool:
     body = (
         "Cześć!\n\n"
         "Przypominamy o nadchodzącej rezerwacji miejsca parkingowego "
         "na Politechnice Wrocławskiej.\n\n"
+    )
+    if guest_name:
+        body += f"Rezerwacja dla gościa: {guest_name}\n"
+    body += (
         f"Data: {day}\n"
         f"Godziny: {time_start} – {time_end}\n"
         f"Parking: {parking_name}\n"

@@ -45,7 +45,7 @@ class ReservationReminderService:
 
         result = self.supabase.table("reservations").select(
             "id, user_email, start_time, end_time, parking_name, spot_id, "
-            "parking_spots(spot_id)"
+            "guest_name, parking_spots(spot_id)"
         ).eq("status", "active").eq(
             "reminder_status", "pending"
         ).gt("start_time", now_iso).lte("start_time", due_before).execute()
@@ -91,6 +91,7 @@ class ReservationReminderService:
                     day=start_time.strftime("%d.%m.%Y"),
                     time_start=start_time.strftime("%H:%M"),
                     time_end=end_time.strftime("%H:%M"),
+                    guest_name=reservation.get("guest_name"),
                     logger=self.logger,
                 )
             except Exception:

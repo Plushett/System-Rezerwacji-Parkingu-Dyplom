@@ -49,8 +49,8 @@ Przed wdrożeniem uruchom również migrację `supabase/migrations/2026110200010
 
 W ustawieniach środowiskowych Rendera skonfiguruj konto PWr obsługiwane przez Gmail:
 
-- `PWR_EMAIL` — pełny adres e-mail konta nadawcy,
-- `PWR_EMAIL_APP_PASSWORD` — hasło aplikacji tego konta.
+- `PWR_EMAIL` — pełny adres e-mail konta nadawcy, 
+- `PWR_EMAIL_APP_PASSWORD` — hasło aplikacji tego konta. 
 
 Wysyłka korzysta z `smtp.gmail.com` przez SSL na porcie `465`. Nie zapisuj hasła w repozytorium ani pliku `.env` dodanym do kontroli wersji.
 

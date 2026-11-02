@@ -7,7 +7,7 @@ SOURCE_DIR = Path(__file__).resolve().parents[2] / "parking_bot"
 sys.path.insert(0, str(SOURCE_DIR))
 
 from config.settings import get_config
-from services.email_service import send_reservation_reminder
+from services.email_service import send_reservation_email, send_reservation_reminder
 from services.reservation_reminder_service import ReservationReminderService
 import services.email_service as email_service_module
 
@@ -89,6 +89,7 @@ def test_due_reminder_is_sent_and_not_sent_twice():
         "end_time": (start + timedelta(hours=1)).isoformat(),
         "parking_name": "Parking PWr",
         "spot_id": "spot-1",
+        "guest_name": "Jan Baryłka",
         "parking_spots": {"spot_id": "A1"},
     }
     database = ReminderDatabase([reservation])
@@ -102,6 +103,7 @@ def test_due_reminder_is_sent_and_not_sent_twice():
     email_sender.assert_called_once()
     assert email_sender.call_args.kwargs["to_email"] == "user@example.com"
     assert email_sender.call_args.kwargs["spot"] == "A1"
+    assert email_sender.call_args.kwargs["guest_name"] == "Jan Baryłka"
 
     assert service.send_due_reminders() == 0
     email_sender.assert_called_once()
@@ -165,6 +167,33 @@ def test_reminder_email_uses_pwr_gmail_smtp_configuration(monkeypatch):
     assert message["To"] == "user@student.pwr.edu.pl"
     assert "Przypomnienie" in message["Subject"]
     assert "03.11.2026" in message.get_content()
+
+
+def test_guest_reservation_confirmation_email_includes_guest_name(monkeypatch):
+    monkeypatch.setenv("PWR_EMAIL", "parking-bot@gmail.com")
+    monkeypatch.setenv("PWR_EMAIL_APP_PASSWORD", "configured-app-password")
+    smtp = Mock()
+    smtp_context = Mock()
+    smtp_context.__enter__ = Mock(return_value=smtp)
+    smtp_context.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(
+        email_service_module.smtplib,
+        "SMTP_SSL",
+        Mock(return_value=smtp_context),
+    )
+
+    assert send_reservation_email(
+        to_email="user@example.com",
+        spot="A1",
+        parking_name="Parking PWr",
+        day="03.11.2026",
+        time_start="09:00",
+        time_end="10:00",
+        guest_name="Jan Baryłka",
+    )
+
+    message = smtp.send_message.call_args.args[0]
+    assert "Rezerwacja dla gościa: Jan Baryłka" in message.get_content()
 
 
 def test_email_is_not_attempted_without_sender_credentials(monkeypatch):

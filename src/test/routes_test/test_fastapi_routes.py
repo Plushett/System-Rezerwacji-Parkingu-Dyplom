@@ -420,6 +420,52 @@ def test_parser_resolves_polish_weekday_to_nearest_upcoming_reservation_date(
     assert intent.params["date"] == (expected_date, 0.9)
 
 
+@pytest.mark.parametrize(
+    ("text", "expected_guest_name", "expected_start", "expected_end"),
+    [
+        (
+            "zarezerwuj jutro dla goscia jan barylka 13-15",
+            "jan barylka",
+            "13:00",
+            "15:00",
+        ),
+        (
+            "Zarezerwuj jutro dla gościa Jan Baryłka od 13 do 15",
+            "Jan Baryłka",
+            "13:00",
+            "15:00",
+        ),
+    ],
+)
+def test_parser_recognizes_guest_reservation_with_names_and_times(
+    text,
+    expected_guest_name,
+    expected_start,
+    expected_end,
+):
+    intent = parser_mock.parse(text, reference_date=date(2026, 11, 2))
+
+    assert intent.type == "reserve_spot"
+    assert intent.params["date"] == ("2026-11-03", 0.9)
+    assert intent.params["is_guest"] == (True, 0.9)
+    assert intent.params["guest_name"] == (expected_guest_name, 0.9)
+    assert intent.params["time_start"] == (expected_start, 0.9)
+    assert intent.params["time_end"] == (expected_end, 0.9)
+
+
+def test_parser_recognizes_incomplete_guest_reservation_and_leaves_times_missing():
+    intent = parser_mock.parse(
+        "rezerwacja jutro gosc",
+        reference_date=date(2026, 11, 2),
+    )
+
+    assert intent.type == "reserve_spot"
+    assert intent.params["date"] == ("2026-11-03", 0.9)
+    assert intent.params["is_guest"] == (True, 0.9)
+    assert intent.params["time_start"] == (None, 0.0)
+    assert intent.params["time_end"] == (None, 0.0)
+
+
 def test_occupancy_prediction_handler_formats_model_result(monkeypatch):
     predictor = Mock()
     predictor.predict_occupancy.return_value = 0.68
@@ -475,6 +521,7 @@ def test_handler_sends_confirmation_email_after_user_consent(monkeypatch):
             "day": "poniedziałek 02.11",
             "time_start": "09:00",
             "time_end": "11:00",
+            "guest_name": "Jan Baryłka",
         },
         pending_param="awaiting_email_consent",
         required_params=["awaiting_email_consent"],
@@ -494,6 +541,7 @@ def test_handler_sends_confirmation_email_after_user_consent(monkeypatch):
 
     email_sender.assert_called_once()
     assert email_sender.call_args.kwargs["to_email"] == "user@example.com"
+    assert email_sender.call_args.kwargs["guest_name"] == "Jan Baryłka"
     assert not handler.sessions
     assert "Wysłano potwierdzenie" in turn_context.send_activity.await_args.args[0]
 

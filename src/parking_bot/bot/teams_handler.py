@@ -131,6 +131,7 @@ class TeamsMessageHandler:
                             day=reservation_data["day"],
                             time_start=reservation_data["time_start"],
                             time_end=reservation_data["time_end"],
+                            guest_name=reservation_data.get("guest_name"),
                             logger=self.logger,
                         )
                         if success:
@@ -640,7 +641,8 @@ class TeamsMessageHandler:
                 "parking_name": parking_name, 
                 "day": day, 
                 "time_start": time_start.strftime('%H:%M'), 
-                "time_end": time_end.strftime('%H:%M')
+                "time_end": time_end.strftime('%H:%M'),
+                "guest_name": guest_name if is_guest else None,
             },
             pending_param="awaiting_email_consent",
             required_params=["awaiting_email_consent"],
