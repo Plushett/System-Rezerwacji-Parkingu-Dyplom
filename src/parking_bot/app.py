@@ -13,19 +13,17 @@ from bot.teams_bot import TeamsBotApp
 
 
 def create_app() -> FastAPI:
-    """Fabryka aplikacji FastAPI inicjalizująca serwisy, middleware oraz routery."""
+    """Create and configure the FastAPI application."""
     app = FastAPI(title="Parking reservation bot - Teams Edition", version="1.0.0")
 
-    # 1. Konfiguracja CORS
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:5173"],  # Adres frontendu / panelu admina
+        allow_origins=["http://localhost:5173"],
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
     )
 
-    # 2. Inicjalizacja logowania i konfiguracji przy starcie aplikacji
     @app.on_event("startup")
     def startup_event():
         try:
@@ -34,12 +32,10 @@ def create_app() -> FastAPI:
 
             config = conf.get_config()
 
-            # Inicjalizacja klienta Supabase
             supabase_url = config.get("SUPABASE_URL")
             supabase_key = config.get("SUPABASE_KEY")
             supabase_client: Client = create_client(supabase_url, supabase_key)
 
-            # Inicjalizacja serwisów
             auth_service = AuthService(supabase_client=supabase_client, logger=logger)
             reservation_service = ReservationService(supabase_client=supabase_client, logger=logger)
             reminder_service = ReservationReminderService(
@@ -55,7 +51,6 @@ def create_app() -> FastAPI:
                 logger=logger
             )
 
-            # Zapisanie serwisów w stanie aplikacji (app.state)
             app.state.auth_service = auth_service
             app.state.reservation_service = reservation_service
             app.state.reservation_reminder_service = reminder_service
@@ -82,7 +77,6 @@ def create_app() -> FastAPI:
 
     return app
 
-# Główna instancja aplikacji dla Uvicorna / Render.com
 app = create_app()
 
 if __name__ == "__main__":

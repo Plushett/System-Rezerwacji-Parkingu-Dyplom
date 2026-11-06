@@ -10,6 +10,7 @@ from bot.session import Session
 from cachetools import TTLCache
 from config.settings import PL_TZ, VOCABULARY
 from language_processing.intent_schema import (
+    CONFIDENCE_THRESHOLD,
     PARAM_QUESTIONS,
     REQUIRED_PARAMS,
 )
@@ -23,12 +24,28 @@ from services.reservation_service import (
     UserReservationConflictException,
 )
 from botbuilder.core import TurnContext
+from botbuilder.schema import Activity, Attachment
 
 SOURCE_DIR = str(Path(__file__).resolve().parents[2])
 if SOURCE_DIR not in sys.path:
     sys.path.insert(0, SOURCE_DIR)
 
 from prediction.prediction_model import ParkingPredictor
+
+PARKING_MAPS = {
+    "P_D20D21": (
+        "D20D21.png",
+        "https://mhcldgrgctttvhaqcrue.supabase.co/storage/v1/object/public/parking-maps/D20D21.png",
+    ),
+    "P_HW": (
+        "Wronskiego.png",
+        "https://mhcldgrgctttvhaqcrue.supabase.co/storage/v1/object/public/parking-maps/Wronskiego.png",
+    ),
+    "P_Pol": (
+        "Polinka.png",
+        "https://mhcldgrgctttvhaqcrue.supabase.co/storage/v1/object/public/parking-maps/Polinka.png",
+    ),
+}
 
 
 class TeamsMessageHandler:
@@ -74,15 +91,26 @@ class TeamsMessageHandler:
 
             user_name = activity.from_property.name or "Użytkownik"
             user_email = getattr(activity.from_property, "email", None)
+            user_email = user_email.strip().lower() if user_email else None
 
             session = self.sessions.get(user_id)
 
-            # Rejestracja nowego użytkownika
             if session and session.intent_type == "register_user":
                 await self._handle_registration_flow(turn_context, user_id, user_name, text, session)
                 return
 
-            if not self.auth_service.is_user_registered(user_id):
+            is_registered = self.auth_service.is_user_registered(user_id)
+            if not is_registered and user_email:
+                existing_user = self.auth_service.get_user_by_email(user_email)
+                if existing_user:
+                    is_registered = self.auth_service.register_user(
+                        user_id=user_id,
+                        email=user_email,
+                        name=user_name,
+                        role=existing_user.get("role", "student"),
+                    )
+
+            if not is_registered:
                 self.logger.info(f"[{user_id}] Użytkownik nieurejestrowany — rozpoczynam proces rejestracji.")
                 normalized_email = user_email.strip().lower() if user_email else None
                 has_university_email = normalized_email and (
@@ -132,6 +160,8 @@ class TeamsMessageHandler:
                             time_start=reservation_data["time_start"],
                             time_end=reservation_data["time_end"],
                             guest_name=reservation_data.get("guest_name"),
+                            attachment_url=reservation_data.get("map_url"),
+                            attachment_name=reservation_data.get("map_name"),
                             logger=self.logger,
                         )
                         if success:
@@ -154,7 +184,6 @@ class TeamsMessageHandler:
                 del self.sessions[user_id]
                 return
 
-            # 1. Brak sesji
             if not session:
                 self.logger.info(f"[{user_id}] brak sesji — parsowanie: '{text}'")
                 intent = prs.parse(text=text, reference_date=datetime.now(tz=PL_TZ).date())
@@ -176,7 +205,6 @@ class TeamsMessageHandler:
 
                 required_params = self._compute_required_params(intent_type, params, str(event_ts))
 
-            # 2. Sesja aktywna
             else:
                 new_intent = prs.parse(text=text, reference_date=datetime.now(tz=PL_TZ).date())
                 
@@ -194,7 +222,6 @@ class TeamsMessageHandler:
                     session = None
 
                 elif session.pending_confirmation:
-                    continiue_to_params_check = False
                     if prs.parse_confirmation(text):
                         if session.intent_type == "delete_reservation":
                             await self._delete_by_id(turn_context, user_id, session.pending_confirmation["reservation_id"], self.list_cache.get(user_id, {}))
@@ -217,10 +244,21 @@ class TeamsMessageHandler:
                     intent_type = session.intent_type
                     params = session.collected_params
                     required_params = session.required_params
-                    parsed_val = prs.parse_single(param=session.pending_param, text=text, reference_date=datetime.now(tz=PL_TZ).date())
-                    params[session.pending_param] = parsed_val
+                    time_range = (
+                        prs.parse_time_range(text)
+                        if intent_type == "reserve_spot" and session.pending_param == "time_start"
+                        else None
+                    )
+                    if time_range:
+                        params["time_start"], params["time_end"] = time_range
+                    else:
+                        parsed_val = prs.parse_single(
+                            param=session.pending_param,
+                            text=text,
+                            reference_date=datetime.now(tz=PL_TZ).date(),
+                        )
+                        params[session.pending_param] = parsed_val
 
-            # Sprawdź spójność parametrów
             for req_param in required_params:
                 raw_p = params.get(req_param, (None, 0.0))
                 if isinstance(raw_p, tuple) and len(raw_p) == 2:
@@ -229,7 +267,7 @@ class TeamsMessageHandler:
                     param_value = raw_p
                     param_likelyhood = 1.0
 
-                if param_value is None or not isinstance(param_likelyhood, (int, float)) or param_likelyhood < 0.6:
+                if param_value is None or not isinstance(param_likelyhood, (int, float)) or param_likelyhood < CONFIDENCE_THRESHOLD:
                     question = PARAM_QUESTIONS.get(intent_type, {}).get(req_param, f"Podaj wartość dla {req_param}:")
                     if session and req_param == session.pending_param:
                         question = f"Nie zrozumiałem. 🤔 {question}"
@@ -259,7 +297,6 @@ class TeamsMessageHandler:
             return []
 
         if intent_type == "edit_reservation":
-            # Jeśli w cache nie ma rezerwacji lub brak indeksu, wymagamy najpierw indeksu
             return ["reservation_index", "date", "time_start", "time_end"]
 
         if intent_type == "show_available":
@@ -352,7 +389,6 @@ class TeamsMessageHandler:
             return
 
         if session.pending_param == "awaiting_email":
-            # Sprawdzamy, z jakiej domeny pochodzi e-mail
             is_student_email = text.endswith("@student.pwr.edu.pl")
             is_staff_email = text.endswith("@pwr.edu.pl") and not is_student_email
             
@@ -365,11 +401,9 @@ class TeamsMessageHandler:
                 )
                 return
             
-            # Automatyczne przypisanie roli na podstawie domeny
             normalized_role = "student" if is_student_email else "staff"
             role_display_name = "student" if is_student_email else "pracownik / doktorant"
             
-            # Bezpośrednia rejestracja w bazie przez AuthService
             success = self.auth_service.register_user(
                 user_id=user_id,
                 email=text,
@@ -411,10 +445,8 @@ class TeamsMessageHandler:
             day = self._format_day(dt)
             hours = f"{dt.strftime('%H:%M')}–{dt_end.strftime('%H:%M')}"
             
-            # Formatowanie informacji o gościu
             guest_str = f"  *(Gość: {guest_name})*" if is_guest and guest_name else ("  *(Gość)*" if is_guest else "")
 
-            # Formatowanie wiersza listy z uwzględnieniem gościa
             lines.append(f"{i}.  **{day}** |  {hours} |  `{parking_name}` |  Miejsce: **{spot}**{guest_str}")
             
             self.list_cache[user_id][i] = {
@@ -507,7 +539,7 @@ class TeamsMessageHandler:
         time_start_str = str(params.get("time_start", ""))
         time_end_str = str(params.get("time_end", ""))
 
-        # Pomocnicza standaryzacja formatu czasu (np. '20' -> '20:00')
+        # Accept both "20" and "20:00" input formats.
         def normalize_time(t_str: str) -> str:
             t_str = t_str.strip()
             if t_str.isdigit():
@@ -521,7 +553,7 @@ class TeamsMessageHandler:
 
         user_tz = self._get_user_tz(user_id)
         
-        # Jeśli data w sesji przyszła jako względna (np. "jutro"), konwertujemy na dzisiejszą/jutrzejszą datę
+        # Resolve relative dates that may have been stored in the session.
         if date_str == "jutro":
             date_val = (datetime.now(tz=user_tz) + timedelta(days=1)).strftime("%Y-%m-%d")
         elif date_str == "pojutrze":
@@ -566,7 +598,6 @@ class TeamsMessageHandler:
         is_guest = params.get("is_guest", False)
         guest_name = params.get("guest_name")
 
-        # Słownik mapujący ID parkingu na pełną nazwę do bazy danych
         parking_names_map = {
             "P_Pol": "Parking przy Polince",
             "P_Pas": "Parking przy pasażu",
@@ -576,7 +607,6 @@ class TeamsMessageHandler:
         }
         parking_name = parking_names_map.get(parking_id, "Parking przy Polince")
 
-        # --- OBSŁUGA GOŚCIA: Jeśli zaznaczono gościa, ale nie podano imienia ---
         if is_guest and not guest_name:
             try:
                 self.reservation_service.list_available_spots(
@@ -600,8 +630,6 @@ class TeamsMessageHandler:
             )
             await turn_context.send_activity("👤 Rejestrujesz miejsce dla gościa. Podaj imię i nazwisko gościa:")
             return
-        # ---------------------------------------------------------------------
-
         try:
             event = self.reservation_service.create_reservation(
                 user_id=user_id,
@@ -634,6 +662,22 @@ class TeamsMessageHandler:
             f"✅ Zarezerwowałem miejsce!{guest_info}\n📅 {day}\n🕐 {time_start.strftime('%H:%M')} – {time_end.strftime('%H:%M')}\n🚗 Miejsce *{spot}* ({parking_name})"
         )
 
+        parking_map = PARKING_MAPS.get(parking_id)
+        if parking_map:
+            map_name, map_url = parking_map
+            await turn_context.send_activity(
+                Activity(
+                    type="message",
+                    attachments=[
+                        Attachment(
+                            content_type="image/png",
+                            content_url=map_url,
+                            name=map_name,
+                        )
+                    ],
+                )
+            )
+
         self.sessions[user_id] = Session(
             intent_type="reserve_spot",
             collected_params={
@@ -643,6 +687,8 @@ class TeamsMessageHandler:
                 "time_start": time_start.strftime('%H:%M'), 
                 "time_end": time_end.strftime('%H:%M'),
                 "guest_name": guest_name if is_guest else None,
+                "map_url": parking_map[1] if parking_map else None,
+                "map_name": parking_map[0] if parking_map else None,
             },
             pending_param="awaiting_email_consent",
             required_params=["awaiting_email_consent"],
@@ -657,7 +703,7 @@ class TeamsMessageHandler:
         time_start = datetime.strptime(params.get("time_start"), "%H:%M").time().replace(tzinfo=user_tz)
         time_end = datetime.strptime(params.get("time_end"), "%H:%M").time().replace(tzinfo=user_tz)
 
-        # Pobieramy faktyczną rolę użytkownika z bazy (np. "staff" lub "student")
+        # Use the registered role when checking parking access.
         db_user = self.auth_service.get_user(user_id)
         user_group = db_user.get("role", "student") if db_user else "student"
 

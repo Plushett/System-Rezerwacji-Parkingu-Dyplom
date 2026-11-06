@@ -4,9 +4,9 @@ from datetime import date, datetime
 from pathlib import Path
 
 try:
-    from .train import build_features   # gdy importowane jako pakiet
+    from .train import build_features   #gdy importowane jako pakiet
 except ImportError:
-    from train import build_features    # gdy uruchamiane z tego samego katalogu
+    from train import build_features    #dy uruchamiane z tego samego katalogu
 
 
 class ParkingPredictor:
@@ -31,7 +31,7 @@ class ParkingPredictor:
 
         cal = pd.read_csv(calendar_path, usecols=["date", "event_name"])
         cal["date"] = pd.to_datetime(cal["date"]).dt.date
-        self.events = cal.set_index("date")["event_name"]  # NaN = zwykły dzień
+        self.events = cal.set_index("date")["event_name"]  #NaN traktowany jak zwykły dzień
         self.calendar_start = cal["date"].min()
         self.calendar_end = cal["date"].max()
 
@@ -51,8 +51,8 @@ class ParkingPredictor:
     def predict_occupancy(
         self,
         target_date: date | str,
-        is_event: bool = False,       # zostaje dla zgodności z handlerem, ignorowane
-        event_name: str | None = None,  # opcjonalne nadpisanie (np. event z bazy)
+        is_event: bool = False,       #zostaje dla zgodnosci z handlerem, ignorowane
+        event_name: str | None = None,  #opcjonalne nadpisanie (np. event z bazy)
     ) -> float:
         """
         Zwraca przewidywane obłożenie (współczynnik 0.00 - 1.00) dla podanej daty.
@@ -61,11 +61,10 @@ class ParkingPredictor:
         """
         d = self._to_date(target_date)
         if event_name is None:
-            event_name = self.events.get(d)   # poza kalendarzem -> None -> zwykły dzień
+            event_name = self.events.get(d)   #poza kalendarzem -> None czyli zwykly dzien
 
         row = pd.DataFrame({"date": [d], "event_name": [event_name]})
         features = build_features(row)[list(self.model.feature_names_in_)]
 
         predicted_weight = self.model.predict(features)[0]
-        # Przycinamy wartość do przedziału 0.0 - 1.0 dla bezpieczeństwa
         return max(0.0, min(1.0, float(predicted_weight)))

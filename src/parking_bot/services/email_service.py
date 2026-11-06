@@ -2,9 +2,17 @@ import logging
 import os
 import smtplib
 from email.message import EmailMessage
+from urllib.request import urlopen
 
 
-def _send_email(to_email: str, subject: str, body: str, logger: logging.Logger | None) -> bool:
+def _send_email(
+    to_email: str,
+    subject: str,
+    body: str,
+    logger: logging.Logger | None,
+    attachment_url: str | None = None,
+    attachment_name: str | None = None,
+) -> bool:
     sender_email = os.getenv("PWR_EMAIL")
     sender_password = os.getenv("PWR_EMAIL_APP_PASSWORD")
     if not sender_email or not sender_password:
@@ -19,6 +27,20 @@ def _send_email(to_email: str, subject: str, body: str, logger: logging.Logger |
     message.set_content(body)
 
     try:
+        if attachment_url:
+            with urlopen(attachment_url, timeout=10) as response:
+                attachment_data = response.read()
+            if not attachment_data.startswith(b"\x89PNG\r\n\x1a\n"):
+                if logger:
+                    logger.error("Email not sent: parking map is not a valid PNG.")
+                return False
+            message.add_attachment(
+                attachment_data,
+                maintype="image",
+                subtype="png",
+                filename=attachment_name or "parking-map.png",
+            )
+
         with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as server:
             server.login(sender_email, sender_password)
             server.send_message(message)
@@ -39,6 +61,8 @@ def send_reservation_email(
     time_end: str,
     guest_name: str | None = None,
     logger: logging.Logger | None = None,
+    attachment_url: str | None = None,
+    attachment_name: str | None = None,
 ) -> bool:
     body = (
         "Cześć!\n\n"
@@ -58,6 +82,8 @@ def send_reservation_email(
         "Potwierdzenie rezerwacji miejsca parkingowego - PWr",
         body,
         logger,
+        attachment_url=attachment_url,
+        attachment_name=attachment_name,
     )
 
 

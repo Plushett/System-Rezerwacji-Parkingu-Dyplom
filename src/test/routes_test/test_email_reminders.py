@@ -1,3 +1,4 @@
+from io import BytesIO
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -194,6 +195,41 @@ def test_guest_reservation_confirmation_email_includes_guest_name(monkeypatch):
 
     message = smtp.send_message.call_args.args[0]
     assert "Rezerwacja dla gościa: Jan Baryłka" in message.get_content()
+
+
+def test_reservation_confirmation_attaches_parking_map_png(monkeypatch):
+    monkeypatch.setenv("PWR_EMAIL", "parking-bot@gmail.com")
+    monkeypatch.setenv("PWR_EMAIL_APP_PASSWORD", "configured-app-password")
+    smtp = Mock()
+    smtp_context = Mock()
+    smtp_context.__enter__ = Mock(return_value=smtp)
+    smtp_context.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(
+        email_service_module.smtplib,
+        "SMTP_SSL",
+        Mock(return_value=smtp_context),
+    )
+    map_data = b"\x89PNG\r\n\x1a\nparking map"
+    opened_url = Mock(return_value=BytesIO(map_data))
+    monkeypatch.setattr(email_service_module, "urlopen", opened_url)
+
+    assert send_reservation_email(
+        to_email="user@example.com",
+        spot="A1",
+        parking_name="Parking przy Polince",
+        day="03.11.2026",
+        time_start="09:00",
+        time_end="10:00",
+        attachment_url="https://example.com/Polinka.png",
+        attachment_name="Polinka.png",
+    )
+
+    opened_url.assert_called_once_with("https://example.com/Polinka.png", timeout=10)
+    message = smtp.send_message.call_args.args[0]
+    attachment = next(message.iter_attachments())
+    assert attachment.get_filename() == "Polinka.png"
+    assert attachment.get_content_type() == "image/png"
+    assert attachment.get_payload(decode=True) == map_data
 
 
 def test_email_is_not_attempted_without_sender_credentials(monkeypatch):

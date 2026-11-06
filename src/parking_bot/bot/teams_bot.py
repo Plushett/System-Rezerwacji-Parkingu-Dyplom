@@ -20,21 +20,18 @@ class TeamsBotApp:
         self.logger = logger or logging.getLogger("uvicorn")
         self.config = config
         
-        # Konfiguracja adaptera Bot Framework
         self.adapter_settings = BotFrameworkAdapterSettings(
             app_id="",
             app_password=""
         )
         self.adapter = BotFrameworkAdapter(self.adapter_settings)
         
-        # Inicjalizacja handlera wiadomości
         self.handler = TeamsMessageHandler(
             reservation_service=reservation_service,
             auth_service=auth_service,
             logger=self.logger
         )
         
-        # Rejestracja endpointu webhooka w FastAPI
         self._reg_handler(fastapi_app)
 
     def _reg_handler(self, fastapi_app: FastAPI):
@@ -52,7 +49,6 @@ class TeamsBotApp:
             auth_header = request.headers.get("Authorization", "")
 
             async def aux_turn(turn_context: TurnContext):
-                # Przekazujemy kontekst do osobnego pliku TeamsMessageHandler
                 await self.handler.handle_message(turn_context=turn_context, config=self.config)
 
             try:

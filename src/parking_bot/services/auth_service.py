@@ -23,6 +23,7 @@ class AuthService:
     def get_user_by_email(self, email: str) -> dict | None:
         """Pobiera użytkownika na podstawie adresu e-mail (przydatne jako fallback)."""
         try:
+            email = email.strip().lower()
             res = self.supabase.table("users").select("*").eq("email", email).execute()
             if res.data and len(res.data) > 0:
                 return res.data[0]
@@ -35,6 +36,7 @@ class AuthService:
     def register_user(self, user_id: str, email: str, name: str, role: str) -> bool:
         """Rejestruje nowego użytkownika lub aktualizuje jego user_id, jeśli e-mail już istnieje."""
         try:
+            email = email.strip().lower()
             user_data = {
                 "user_id": user_id,
                 "email": email,

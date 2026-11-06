@@ -41,6 +41,7 @@ def test_teams_email_registration_completes_role_selection():
     async def run_test():
         auth_service = Mock()
         auth_service.is_user_registered.return_value = False
+        auth_service.get_user_by_email.return_value = None
         auth_service.register_user.return_value = True
         handler = create_handler(auth_service)
         turn_context = create_turn_context("hello", "User@pwr.edu.pl")
@@ -69,6 +70,7 @@ def test_non_university_teams_email_prompts_for_university_email():
     async def run_test():
         auth_service = Mock()
         auth_service.is_user_registered.return_value = False
+        auth_service.get_user_by_email.return_value = None
         handler = create_handler(auth_service)
         turn_context = create_turn_context("hello", "user@example.com")
 

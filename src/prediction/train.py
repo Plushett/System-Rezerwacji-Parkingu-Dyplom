@@ -10,7 +10,7 @@ EVENT_CATEGORIES = ["swieto", "wakacje", "ferie", "sesja", "wolne od zajec", "dz
 
 
 def normalize(text):
-    """'Święto' -> 'swieto'; puste/NaN -> ''."""
+    """Normalize event names; return an empty string for missing values."""
     if pd.isna(text):
         return ""
     text = str(text).strip().lower().replace("ł", "l")
@@ -19,13 +19,10 @@ def normalize(text):
 
 
 def build_features(df):
-    """Wspólne cechy dla treningu i predykcji (bot ma wołać to samo).
-
-    Wymaga kolumn: date, event_name (puste = zwykły dzień).
-    """
+    """Build model features from date and event_name columns."""
     dates = pd.to_datetime(df["date"])
     ev = df["event_name"].map(normalize)
-    ev = ev.where(~ev.str.contains("przerwa"), "ferie")  # przerwa międzysemestralna = ferie
+    ev = ev.where(~ev.str.contains("przerwa"), "ferie")  #przerwa miedzysemestralna = ferie
 
     X = pd.DataFrame(index=df.index)
     X["day_of_week"] = dates.dt.dayofweek

@@ -45,6 +45,8 @@ Gdy lokalnie wszystko działa poprawnie:
 
 Zmienne środowiskowe na Renderze: W panelu Render.com dodaj SUPABASE_URL oraz SUPABASE_KEY.
 
+Po przypisaniu miejsca bot wysyła w Teams mapę parkingu: D-20/D-21, Hoene-Wrońskiego lub Polinka. Jeśli użytkownik zgodzi się na e-mailowe potwierdzenie, do wiadomości zostanie dołączona również mapa jako plik PNG. Odpowiednie pliki PNG w Supabase Storage muszą być dostępne publicznie, aby Teams i e-mail mogły je pobrać. Użytkownicy są dopasowywani po adresie e-mail, więc rezerwacje pozostają widoczne po zmianie identyfikatora Teams.
+
 Przed wdrożeniem uruchom również migrację `supabase/migrations/20261102000100_reservation_email_reminders.sql`. Aplikacja sprawdza aktywne rezerwacje raz na minutę i wysyła przypomnienie e-mail około 4 godziny przed rozpoczęciem. Jeśli aplikacja była niedostępna w tym czasie, przypomnienie zostanie wysłane po jej ponownym uruchomieniu, o ile rezerwacja jeszcze się nie rozpoczęła.
 
 W ustawieniach środowiskowych Rendera skonfiguruj konto PWr obsługiwane przez Gmail:

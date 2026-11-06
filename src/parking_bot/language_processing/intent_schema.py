@@ -1,8 +1,5 @@
 from dataclasses import dataclass, field
-from datetime import time
 from typing import Literal
-
-from config.settings import PL_TZ
 
 IntentType = Literal[
     "list_reservations",
@@ -14,37 +11,10 @@ IntentType = Literal[
     "predict_occupancy",
 ]
 
-# Poniżej tego progu pewności parametr traktowany jest jako brakujący
+#Poniżej progu parametr traktowany jest jak brakujący
 CONFIDENCE_THRESHOLD = 0.6
 
 ParamValue = tuple[str | None, float]  # (wartość, pewność)
-
-
-@dataclass
-class ListReservationsParams:
-    pass
-
-
-@dataclass
-class DeleteReservationParams:
-    reservation_id: ParamValue = (None, 0.0)
-    date: ParamValue = (None, 0.0)  # format: YYYY-MM-DD
-    time_start: ParamValue = (None, 0.0)  # format: HH:MM
-
-
-@dataclass
-class ReserveSpotParams:
-    date: ParamValue = (None, 0.0)  # format: YYYY-MM-DD
-    time_start: ParamValue = (None, 0.0)  # format: HH:MM
-    time_end: ParamValue = (None, 0.0)  # format: HH:MM
-
-
-@dataclass
-class ShowAvailableParams:
-    date: ParamValue = (None, 0.0)  # format: YYYY-MM-DD
-    time_start: ParamValue = (None, 0.0)  # format: HH:MM
-    time_end: ParamValue = (None, 0.0)  # format: HH:MM
-    duration: ParamValue = (None, 0.0)  # w minutach, np. 120
 
 
 @dataclass
@@ -91,6 +61,3 @@ PARAM_QUESTIONS: dict[str, dict[str, str]] = {
         "date": "Na jaki dzień przewidzieć obłożenie? (np. jutro, 2026-11-03)",
     },
 }
-
-
-PARKING_RESERVATION_AVAILABLE_HOURS: dict[str, time] = {"hour_start": time(hour=7, minute=0, second=0, tzinfo=PL_TZ), "hour_end": time(hour=17, minute=0, second=0, tzinfo=PL_TZ)}

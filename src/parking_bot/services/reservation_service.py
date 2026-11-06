@@ -27,7 +27,7 @@ class ReservationService:
 
     def validate_parking_hours(self, start: datetime, end: datetime) -> bool:
         """Sprawdza, czy rezerwacja mieści się w godzinach 06:00 - 22:30 czasu lokalnego."""
-        # Konwersja na czas lokalny (PL) jeśli strefa jest podana lub jej brak
+        # Normalize both timestamps to Warsaw time.
         if start.tzinfo is None:
             start = start.replace(tzinfo=PL_TZ)
         else:
@@ -41,7 +41,6 @@ class ReservationService:
         work_start = time(6, 0)
         work_end = time(22, 30)
 
-        # Sprawdzenie zakresu 06:00 - 22:30
         if not (work_start <= start.time() <= work_end):
             return False
         if not (work_start <= end.time() <= work_end):
@@ -104,7 +103,6 @@ class ReservationService:
             p_id = parking["parking_id"]
             p_name = parking["parking_name"]
 
-            # Sprawdzamy czy użytkownik ma w ogóle dostęp do tego parkingu
             if not self.validate_user_parking_access(user_group, p_id, start_dt):
                 results.append({
                     "parking_id": p_id,
@@ -173,7 +171,7 @@ class ReservationService:
         guest_name: str | None = None
     ) -> dict | None:
 
-        # 1. Przypisanie/konwersja strefy czasowej PL
+        #znormalizowane timestampy przed walidacja i zapisaniem do bazy (dziala w bazie nie wiem czemu ale godziny sa dobrze analizowane przez bota i w chacie)
         if start.tzinfo is None:
             start = start.replace(tzinfo=PL_TZ)
         else:
@@ -187,11 +185,9 @@ class ReservationService:
         if end <= start:
             raise ValueError("Godzina zakończenia musi być późniejsza niż godzina rozpoczęcia.")
 
-        # 2. Twarda walidacja godzin pracy (06:00 - 22:30)
         if not self.validate_parking_hours(start, end):
             raise ValueError("Rezerwacja jest możliwa wyłącznie w godzinach pracy parkingów: 06:00 – 22:30.")
 
-        # 3. Walidacja uprawnień (RBAC)
         if not self.validate_user_parking_access(user_group, parking_id, start):
             raise PermissionError("Brak uprawnień do rezerwacji miejsca na tym parkingu dla Twojej grupy użytkowników.")
 
@@ -363,14 +359,12 @@ class ReservationService:
     def cancel_reservation(self, user_id: str, event_id: str) -> bool:
         """Anuluje rezerwację (soft-delete) opierając się na ID wydarzenia oraz e-mailu użytkownika."""
         try:
-            # 1. Pobieramy e-mail powiązany z obecnym user_id
             user_res = self.supabase.table("users").select("email").eq("user_id", user_id).execute()
             user_email = user_res.data[0]["email"] if user_res.data else None
 
-            # 2. Pobieramy godzinę rozpoczęcia tylko dla rezerwacji należącej do użytkownika
             query = self.supabase.table("reservations").select("start_time").eq("id", event_id)
 
-            # 3. Jeśli mamy e-mail, autoryzujemy po e-mailu (dzięki czemu skasujesz rezerwację z dowolnej sesji), w przeciwnym razie po user_id
+            # Use email when available to support a changed Teams session ID.
             if user_email:
                 query = query.eq("user_email", user_email)
             else:
@@ -394,7 +388,7 @@ class ReservationService:
                     "Anulowanie jest możliwe najpóźniej 3 godziny przed rozpoczęciem rezerwacji."
                 )
 
-            # Keep the cutoff in the update too, in case the deadline passes after the read.
+            # Recheck the cutoff during update to avoid a cancellation race.
             query = self.supabase.table("reservations") \
                 .update({"status": "cancelled"}) \
                 .eq("id", event_id) \

@@ -6,7 +6,6 @@ def parse(text: str, reference_date: date | None = None) -> Intent | None:
     text_lower = text.lower().strip()
     ref_date = reference_date or date.today()
 
-    # 1. Usuwanie rezerwacji ("usuń rezerwację", "skasuj")
     if any(word in text_lower for word in ["usuń rezerwację", "skasuj", "anuluj rezerwację", "usun", "anuluj"]):
         return Intent(
             type="delete_reservation",
@@ -24,14 +23,12 @@ def parse(text: str, reference_date: date | None = None) -> Intent | None:
             }
         )
 
-    # 2. Listowanie rezerwacji
     if any(word in text_lower for word in ["pokaż rezerwacje", "moje rezerwacje", "lista", "sprawdź rezerwacje", "pokaz", "wypisz", "sprawdz"]):
         return Intent(
             type="list_reservations",
             params={}
         )
 
-    #Regulamin
     if any(word in text_lower for word in ["regulamin", "zasady", "reguły"]):
         return Intent(
             type="show_rules",
@@ -40,7 +37,7 @@ def parse(text: str, reference_date: date | None = None) -> Intent | None:
 
     if any(
         keyword in text_lower
-        for keyword in ["prognoz", "przewid", "obłożen", "oblozen", "zajętoś", "zajetos", "zajet", "zajęt"]
+        for keyword in ["prognoz", "przewid", "obłożen", "oblozen", "zajętoś", "zajetos", "zajet", "zajęt", "zapełnienie", "zapelnienie", "zapeln", "zapełn"]
     ):
         target_date = _get_explicit_date(text_lower, ref_date)
         is_event = any(
@@ -55,7 +52,6 @@ def parse(text: str, reference_date: date | None = None) -> Intent | None:
             },
         )
 
-    # 3. Sprawdzanie wolnych miejsc
     if "wolne" in text_lower or "jakie miejsca" in text_lower or "sprawdź" in text_lower:
         start_time, end_time = _get_times(text_lower)
         parking_id = _get_parking_id(text_lower)
@@ -73,7 +69,6 @@ def parse(text: str, reference_date: date | None = None) -> Intent | None:
             params=params
         )
 
-    # 4. Rezerwacja miejsca
     guest_marker = re.search(r"(?<!\w)(?:gość|gościa|gosc|goscia)(?!\w)", text_lower) is not None
     has_weekday = _get_weekday(text_lower) is not None
     if (
@@ -143,6 +138,14 @@ def parse_single(param: str, text: str, reference_date: date | None = None) -> P
         return (text.strip(), 0.9)
 
     return (text_lower, 0.8)
+
+
+def parse_time_range(text: str) -> tuple[ParamValue, ParamValue] | None:
+    time_start, time_end = _get_times(text.lower())
+    if time_start is None or time_end is None:
+        return None
+    return (time_start, 0.9), (time_end, 0.9)
+
 
 def parse_confirmation(text: str) -> bool:
     text_lower = text.lower().strip()

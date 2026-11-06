@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from botbuilder.schema import Activity
 from postgrest.exceptions import APIError
 import pytest
 
@@ -466,6 +467,59 @@ def test_parser_recognizes_incomplete_guest_reservation_and_leaves_times_missing
     assert intent.params["time_end"] == (None, 0.0)
 
 
+def test_time_range_answer_fills_start_and_end_without_follow_up_question(monkeypatch):
+    auth_service = Mock()
+    auth_service.is_user_registered.return_value = True
+    auth_service.get_user.return_value = {"email": "user@example.com", "role": "student"}
+    handler = TeamsMessageHandler(
+        reservation_service=Mock(),
+        auth_service=auth_service,
+        logger=Mock(),
+    )
+    handler.sessions["teams-user"] = Session(
+        intent_type="reserve_spot",
+        collected_params={
+            "date": ("2026-11-03", 0.9),
+            "time_start": (None, 0.0),
+            "time_end": (None, 0.0),
+            "parking_id": ("P_Pol", 0.9),
+            "is_guest": (False, 0.9),
+        },
+        pending_param="time_start",
+        required_params=["date", "time_start", "time_end"],
+        created_at=datetime.now(),
+    )
+    handler._handle_reserve = AsyncMock()
+    activity = Mock()
+    activity.from_property.id = "teams-user"
+    activity.from_property.name = "User"
+    activity.from_property.role = "user"
+    activity.text = "10-14"
+    activity.timestamp = None
+    turn_context = Mock()
+    turn_context.activity = activity
+    turn_context.send_activity = AsyncMock()
+
+    asyncio.run(handler.handle_message(turn_context, config={}))
+
+    handler._handle_reserve.assert_awaited_once_with(
+        turn_context=turn_context,
+        user_metadata={"user_name": "User", "user_email": "user@example.com"},
+        params={
+            "date": "2026-11-03",
+            "time_start": "10:00",
+            "time_end": "14:00",
+            "parking_id": "P_Pol",
+            "is_guest": False,
+        },
+        user_id="teams-user",
+    )
+    assert not any(
+        "Do której godziny?" in call.args[0]
+        for call in turn_context.send_activity.await_args_list
+    )
+
+
 def test_occupancy_prediction_handler_formats_model_result(monkeypatch):
     predictor = Mock()
     predictor.predict_occupancy.return_value = 0.68
@@ -522,6 +576,8 @@ def test_handler_sends_confirmation_email_after_user_consent(monkeypatch):
             "time_start": "09:00",
             "time_end": "11:00",
             "guest_name": "Jan Baryłka",
+            "map_url": "https://example.com/Polinka.png",
+            "map_name": "Polinka.png",
         },
         pending_param="awaiting_email_consent",
         required_params=["awaiting_email_consent"],
@@ -542,6 +598,8 @@ def test_handler_sends_confirmation_email_after_user_consent(monkeypatch):
     email_sender.assert_called_once()
     assert email_sender.call_args.kwargs["to_email"] == "user@example.com"
     assert email_sender.call_args.kwargs["guest_name"] == "Jan Baryłka"
+    assert email_sender.call_args.kwargs["attachment_url"] == "https://example.com/Polinka.png"
+    assert email_sender.call_args.kwargs["attachment_name"] == "Polinka.png"
     assert not handler.sessions
     assert "Wysłano potwierdzenie" in turn_context.send_activity.await_args.args[0]
 
@@ -582,3 +640,95 @@ def test_guest_booking_reports_no_spots_before_prompting_for_guest_name():
     reservation_service.list_available_spots.assert_called_once()
     reservation_service.create_reservation.assert_not_called()
     assert "Brak wolnych miejsc" in turn_context.send_activity.await_args.args[0]
+
+
+@pytest.mark.parametrize(
+    ("parking_id", "map_filename"),
+    [
+        ("P_D20D21", "D20D21.png"),
+        ("P_HW", "Wronskiego.png"),
+        ("P_Pol", "Polinka.png"),
+    ],
+)
+def test_reservation_confirmation_attaches_matching_parking_map(parking_id, map_filename):
+    reservation_service = Mock()
+    reservation_service.create_reservation.return_value = {
+        "extendedProperties": {"private": {"spot_id": "A1"}}
+    }
+    handler = TeamsMessageHandler(
+        reservation_service=reservation_service,
+        auth_service=Mock(get_user=Mock(return_value={"role": "staff"})),
+        logger=Mock(),
+    )
+    turn_context = Mock()
+    turn_context.send_activity = AsyncMock()
+
+    asyncio.run(
+        handler._handle_reserve(
+            turn_context=turn_context,
+            user_metadata={"user_name": "Test User", "user_email": "test@example.com"},
+            params={
+                "date": "2026-11-03",
+                "time_start": "10:00",
+                "time_end": "11:00",
+                "parking_id": parking_id,
+                "is_guest": False,
+            },
+            user_id="teams-user",
+        )
+    )
+
+    turn_context.send_activity.assert_awaited()
+    attachment_activity = turn_context.send_activity.await_args_list[1].args[0]
+    assert isinstance(attachment_activity, Activity)
+    assert "Zarezerwowałem miejsce" in turn_context.send_activity.await_args_list[0].args[0]
+    attachment = attachment_activity.attachments[0]
+    assert attachment.content_type == "image/png"
+    assert attachment.name == map_filename
+    assert attachment.content_url.endswith(f"/{map_filename}")
+
+
+def test_handler_relinks_new_teams_id_to_existing_user_by_email():
+    auth_service = Mock()
+    auth_service.is_user_registered.return_value = False
+    auth_service.get_user_by_email.return_value = {
+        "email": "user@example.com",
+        "role": "staff",
+    }
+    auth_service.register_user.return_value = True
+    auth_service.get_user.return_value = {
+        "email": "user@example.com",
+        "role": "staff",
+    }
+    handler = TeamsMessageHandler(
+        reservation_service=Mock(),
+        auth_service=auth_service,
+        logger=Mock(),
+    )
+    handler._handle_list = AsyncMock()
+    activity = Mock()
+    activity.from_property.id = "new-teams-id"
+    activity.from_property.name = "User"
+    activity.from_property.role = "user"
+    activity.from_property.email = " User@Example.com "
+    activity.text = "lista"
+    activity.timestamp = None
+    turn_context = Mock()
+    turn_context.activity = activity
+    turn_context.send_activity = AsyncMock()
+
+    asyncio.run(handler.handle_message(turn_context, config={}))
+
+    auth_service.get_user_by_email.assert_called_once_with("user@example.com")
+    auth_service.register_user.assert_called_once_with(
+        user_id="new-teams-id",
+        email="user@example.com",
+        name="User",
+        role="staff",
+    )
+    handler._handle_list.assert_awaited_once_with(
+        turn_context=turn_context,
+        user_id="new-teams-id",
+        user_name="User",
+    )
+    turn_context.send_activity.assert_not_awaited()

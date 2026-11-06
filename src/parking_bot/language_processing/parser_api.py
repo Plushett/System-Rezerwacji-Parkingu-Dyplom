@@ -1,24 +1,4 @@
-"""Klient HTTP parsera NLU wdrożonego jako Azure ML managed online endpoint.
-
-Udostępnia ten sam interfejs co language_processing.parser (parse,
-parse_single, parse_confirmation, parse_cancel), więc w bocie wystarczy
-podmienić import:
-
-    import language_processing.parser_api as prs
-
-Format API (score.py na endpoincie, patrz ~/Downloads/parser/azure/):
-  request:  {"mode": "parse" | "parse_single" | "confirmation" | "cancel",
-             "text": "...", "param": ...?, "reference_date": "YYYY-MM-DD"?}
-  response: parse        -> {"intent": {"type": ..., "params": {nazwa: {"value", "confidence"}}} | null}
-            parse_single -> {"value": ..., "confidence": ...}
-            confirmation -> {"confirmed": bool}
-            cancel       -> {"cancel": bool}
-
-Błędy sieci/API (ParserApiError) nie są tu łapane — propagują się do
-wywołującego (TeamsMessageHandler.handle_message), którego zewnętrzny
-except wyśle użytkownikowi komunikat o błędzie technicznym zamiast
-mylącego "nie rozpoznałem komendy".
-"""
+"""HTTP client for the NLU parser, matching the parser_mock interface."""
 
 import logging
 import os
@@ -34,8 +14,6 @@ logger = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT = 10
 
-# Lokalnie zmienne siedzą w .env; w CI przychodzą prosto ze środowiska
-# (GitHub Secrets), więc brak pliku nie jest błędem.
 load_dotenv(conf.ENV_PATH)
 
 
