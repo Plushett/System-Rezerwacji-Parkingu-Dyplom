@@ -117,3 +117,35 @@ def send_reservation_reminder(
         body,
         logger,
     )
+
+
+def send_reservation_cancellation_email(
+    to_email: str,
+    spot: str,
+    parking_name: str,
+    day: str,
+    time_start: str,
+    time_end: str,
+    guest_name: str | None = None,
+    logger: logging.Logger | None = None,
+) -> bool:
+    body = (
+        "Cześć!\n\n"
+        "Informujemy, że Twoja rezerwacja miejsca parkingowego "
+        "na Politechnice Wrocławskiej została anulowana.\n\n"
+    )
+    if guest_name:
+        body += f"Rezerwacja dla gościa: {guest_name}\n"
+    body += (
+        f"Data: {day}\n"
+        f"Godziny: {time_start} – {time_end}\n"
+        f"Parking: {parking_name}\n"
+        f"Miejsce: {spot}\n\n"
+        "Dziękujemy za korzystanie z systemu rezerwacji."
+    )
+    return _send_email(
+        to_email,
+        "Anulowanie rezerwacji miejsca parkingowego - PWr",
+        body,
+        logger,
+    )

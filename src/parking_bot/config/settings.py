@@ -11,8 +11,8 @@ VOCABULARY = {
         "🅿️ *Zarezerwować miejsce* — np. „rezerwacja jutro od 9 do 15”\n"
         "🔎 *Sprawdzić wolne miejsca* — np. „jakie miejsca jutro wolne od 10 do 12”\n"
         "📋 *Pokazać Twoje rezerwacje* — np. „lista”\n"
-        "📝 *Zaktualizować rezerwację* — np. „edytuj”\n"
-        "🗑️ *Usunąć rezerwację* — np. „usuń”\n\n"
+        "📝 *Dodatkowe funkcje:* edycja i anulowanie rezerwacji oraz prognoza obłożenia\n"
+        "📜 *Zasady parkingów* — zapytaj „zasady”\n\n"
         "Napisz po prostu, co chcesz zrobić 🙂"
     ),
     "no_reservation": "Sprawdziłem i nie widzę u Ciebie żadnych nadchodzących rezerwacji. 🙂",

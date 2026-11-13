@@ -10,3 +10,6 @@ __pycache__/
 # Logi i pliki tymczasowe
 *.log
 .pytest_cache/
+
+# migracje Supabase
+supabase/migrations/

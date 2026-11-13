@@ -7,31 +7,65 @@ def parse(text: str, reference_date: date | None = None) -> Intent | None:
     ref_date = reference_date or date.today()
 
     if any(word in text_lower for word in ["usuń rezerwację", "skasuj", "anuluj rezerwację", "usun", "anuluj"]):
+        number_match = re.search(r'\b(?:nr|numer)?\s*(\d+)\b', text_lower)
+        reservation_id = int(number_match.group(1)) if number_match else None
         return Intent(
             type="delete_reservation",
-            params={"reservation_id": (1, 0.9)}
-        )
-
-    if any(keyword in text_lower for keyword in ["edytuj", "zmień", "przestaw", "zmiana"]):
-        number_match = re.search(r'\b(?:nr|numer)?\s*(\d+)\b', text_lower)
-        reservation_index = int(number_match.group(1)) if number_match else None
-
-        return Intent(
-            type="edit_reservation",
             params={
-                "reservation_index": (reservation_index, 0.9 if reservation_index else 0.0),
+                "reservation_id": (
+                    reservation_id,
+                    0.9 if reservation_id is not None else 0.0,
+                )
             }
         )
 
-    if any(word in text_lower for word in ["pokaż rezerwacje", "moje rezerwacje", "lista", "sprawdź rezerwacje", "pokaz", "wypisz", "sprawdz"]):
+    if any(keyword in text_lower for keyword in ["edytuj", "zmień", "przestaw", "zmiana"]):
+        reservation_index = _get_reservation_index(text_lower)
+        target_date = _get_explicit_date(text_lower, ref_date)
+        time_start, time_end = _get_times(text_lower)
+
+        params = {
+            "reservation_index": (
+                reservation_index,
+                0.9 if reservation_index is not None else 0.0,
+            ),
+        }
+        if target_date:
+            params["date"] = (target_date, 0.9)
+        if time_start:
+            params["time_start"] = (time_start, 0.9)
+        if time_end:
+            params["time_end"] = (time_end, 0.9)
+        guest_name = _get_guest_name(text)
+        guest_marker = (
+            re.search(r"(?<!\w)(?:gość|gościa|gosc|goscia)(?!\w)", text_lower)
+            is not None
+            or guest_name is not None
+        )
+        if guest_marker:
+            params["is_guest"] = (True, 0.9)
+            if guest_name:
+                params["guest_name"] = (guest_name, 0.9)
         return Intent(
-            type="list_reservations",
-            params={}
+            type="edit_reservation",
+            params=params,
         )
 
     if any(word in text_lower for word in ["regulamin", "zasady", "reguły"]):
         return Intent(
             type="show_rules",
+            params={}
+        )
+
+    if any(keyword in text_lower for keyword in ["funkcj", "pomoc", "co potrafisz", "co umiesz"]):
+        return Intent(
+            type="show_help",
+            params={}
+        )
+
+    if any(word in text_lower for word in ["pokaż rezerwacje", "moje rezerwacje", "lista", "sprawdź rezerwacje", "pokaz", "wypisz", "sprawdz"]):
+        return Intent(
+            type="list_reservations",
             params={}
         )
 
@@ -69,7 +103,12 @@ def parse(text: str, reference_date: date | None = None) -> Intent | None:
             params=params
         )
 
-    guest_marker = re.search(r"(?<!\w)(?:gość|gościa|gosc|goscia)(?!\w)", text_lower) is not None
+    guest_name = _get_guest_name(text)
+    guest_marker = (
+        re.search(r"(?<!\w)(?:gość|gościa|gosc|goscia)(?!\w)", text_lower)
+        is not None
+        or guest_name is not None
+    )
     has_weekday = _get_weekday(text_lower) is not None
     if (
         "zarezerwuj" in text_lower
@@ -81,28 +120,18 @@ def parse(text: str, reference_date: date | None = None) -> Intent | None:
         )
     ):
         is_guest = guest_marker
-        guest_name = None
-        if is_guest:
-            guest_match = re.search(
-                r"(?:gościa|goscia|gość|gosc)\s+"
-                r"([A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż]+"
-                r"(?:\s+[A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż]+)?)",
-                text,
-                re.IGNORECASE,
-            )
-            if guest_match:
-                guest_name = guest_match.group(1)
 
         start_time, end_time = _get_times(text_lower)
-        parking_id = _get_parking_id(text_lower) or "P_Pol"
+        parking_id = _get_parking_id(text_lower)
 
         params = {
             "date": (_get_date_offset(text_lower, ref_date), 0.9),
             "time_start": (start_time, 0.9 if start_time else 0.0),
             "time_end": (end_time, 0.9 if end_time else 0.0),
-            "parking_id": (parking_id, 0.9),
             "is_guest": (is_guest, 0.9)
         }
+        if parking_id:
+            params["parking_id"] = (parking_id, 0.9)
         if guest_name:
             params["guest_name"] = (guest_name, 0.9)
 
@@ -121,7 +150,7 @@ def parse_single(param: str, text: str, reference_date: date | None = None) -> P
         nums = re.findall(r'\d+', text_lower)
         if nums:
             return (int(nums[0]), 0.9)
-        return (1, 0.9)
+        return (None, 0.0) if param == "reservation_index" else (1, 0.9)
 
     if param == "date":
         target_date = _get_explicit_date(text_lower, ref_date)
@@ -152,11 +181,69 @@ def parse_confirmation(text: str) -> bool:
     return any(word in text_lower for word in ["tak", "okej", "ok", "potwierdzam", "jasne"])
 
 def parse_cancel(text: str) -> bool:
-    text_lower = text.lower().strip()
-    return any(word in text_lower for word in ["anuluj", "rezygnuj", "przestań", "nic"])
+    text_lower = re.sub(r"[^\w\s]", " ", text.lower()).strip()
+    cancel_phrases = [
+        "rezygnuj",
+        "cofnij",
+        "przestań",
+        "przestan",
+        "nic",
+        "jednak nie",
+        "nie chcę",
+        "nie chce",
+        "zrezygnuj",
+        "zrezygnuję",
+        "zrezygnuje",
+    ]
+    return any(
+        re.search(rf"\b{re.escape(phrase)}\b", text_lower)
+        for phrase in cancel_phrases
+    )
 
 def _get_date_offset(text: str, ref_date: date) -> str:
     return _get_explicit_date(text, ref_date) or ref_date.strftime("%Y-%m-%d")
+
+
+def _get_reservation_index(text: str) -> int | None:
+    explicit_index = re.search(r"\b(?:nr|numer)\s*#?\s*(\d+)\b", text)
+    if explicit_index:
+        return int(explicit_index.group(1))
+
+    text_without_dates = re.sub(r"\b\d{4}-\d{2}-\d{2}\b", " ", text)
+    text_without_dates = re.sub(
+        r"\b\d{1,2}[./]\d{1,2}(?:[./]\d{4})?\b",
+        " ",
+        text_without_dates,
+    )
+    text_without_times = re.sub(
+        r"\b\d{1,2}(?::\d{2})?\s*(?:-|–|do)\s*\d{1,2}(?::\d{2})?\b",
+        " ",
+        text_without_dates,
+    )
+    text_without_times = re.sub(r"\b\d{1,2}:\d{2}\b", " ", text_without_times)
+    number_match = re.search(r"\b(\d+)\b", text_without_times)
+    return int(number_match.group(1)) if number_match else None
+
+
+def _get_guest_name(text: str) -> str | None:
+    guest_match = re.search(
+        r"(?:gościa|goscia|gość|gosc)\s+"
+        r"([A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż]+"
+        r"(?:\s+[A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż]+)?)",
+        text,
+        re.IGNORECASE,
+    )
+    if guest_match:
+        return guest_match.group(1)
+
+    guest_match = re.search(
+        r"\bdla\s+"
+        r"([A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż]+)"
+        r"\s+([A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż]+)\b",
+        text,
+        re.IGNORECASE,
+    )
+    return f"{guest_match.group(1)} {guest_match.group(2)}" if guest_match else None
 
 
 def _get_explicit_date(text: str, ref_date: date) -> str | None:
@@ -210,7 +297,7 @@ def _get_weekday(text: str) -> int | None:
 
 def _get_parking_id(text: str) -> str | None:
     if "pasaż" in text or "pasaz" in text or "pasażu" in text or "pasazu" in text:
-        return "P_Pas"
+        return "P_D20D21"
     elif "hoene" in text or "wrońskiego" in text or "wronskiego" in text or "hw" in text:
         return "P_HW"
     elif "sks" in text or "strefa" in text:

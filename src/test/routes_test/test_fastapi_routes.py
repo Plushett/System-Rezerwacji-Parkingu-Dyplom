@@ -21,6 +21,7 @@ import bot.teams_handler as teams_handler_module
 import language_processing.parser_mock as parser_mock
 from services.reservation_service import (
     ReservationCancellationTooLateException,
+    ReservationEditTooLateException,
     ReservationService,
     SpotNotFoundException,
     UserReservationConflictException,
@@ -90,6 +91,19 @@ class InMemoryQuery:
             data = self.database.parking_spots
         elif self.table_name == "users":
             data = self.database.users
+        elif (
+            self.table_name == "reservations"
+            and (self.selected_columns or "").startswith("id, is_guest, start_time")
+        ):
+            email_filter = next(
+                (values[0] for column, *values in self.filters if column == "user_email"),
+                None,
+            )
+            data = (
+                self.database.user_email_overlaps
+                if email_filter is not None
+                else self.database.user_id_overlaps
+            )
         elif self.table_name == "reservations" and self.selected_columns == "id, is_guest":
             email_filter = next(
                 (values[0] for column, *values in self.filters if column == "user_email"),
@@ -100,7 +114,11 @@ class InMemoryQuery:
                 if email_filter is not None
                 else self.database.user_id_overlaps
             )
-        elif self.table_name == "reservations" and self.selected_columns == "start_time":
+
+        elif (
+            self.table_name == "reservations"
+            and "start_time" in (self.selected_columns or "")
+        ):
             data = self.database.reservations
         elif self.selected_columns == "id, is_guest":
             email_filter = next(
@@ -184,6 +202,29 @@ def test_create_reservation_does_not_filter_parking_spots_by_missing_parking_nam
     assert ("parking_id", "P_Pas") in parking_spot_query[2]
     assert ("is_active", True) in parking_spot_query[2]
     assert all(column != "parking_name" for column, *_ in parking_spot_query[2])
+
+
+@pytest.mark.parametrize(
+    ("role", "parking_id", "start", "expected"),
+    [
+        ("student", "P_Pol", "2026-10-23T06:00:00+02:00", True),
+        ("student", "P_D20D21", "2026-10-23T14:29:00+02:00", False),
+        ("student", "P_Pas", "2026-10-23T14:30:00+02:00", True),
+        ("student", "P_HW", "2026-10-24T06:00:00+02:00", True),
+        ("student", "P_SKS", "2026-10-24T06:00:00+02:00", True),
+        ("student", "P_SKS", "2026-10-23T14:30:00+02:00", False),
+        ("staff", "P_D20D21", "2026-10-23T06:00:00+02:00", True),
+        ("phd", "P_SKS", "2026-10-23T14:30:00+02:00", False),
+    ],
+)
+def test_parking_access_matches_role_schedule(role, parking_id, start, expected):
+    service = ReservationService(supabase_client=InMemorySupabase(), logger=None)
+
+    assert service.validate_user_parking_access(
+        role,
+        parking_id,
+        datetime.fromisoformat(start),
+    ) is expected
 
 
 def test_create_reservation_rejects_user_overlap_before_spot_selection():
@@ -295,6 +336,36 @@ def test_create_personal_reservation_ignores_overlapping_guest_reservation():
     assert supabase.inserted_data[0]["is_guest"] is False
 
 
+def test_create_reservation_conflict_includes_details_for_the_overlapping_booking():
+    conflict = {
+        "id": "conflict-1",
+        "is_guest": False,
+        "start_time": "2026-10-24T18:00:00+02:00",
+        "end_time": "2026-10-24T20:00:00+02:00",
+        "parking_name": "Parking przy Polince",
+        "spot_id": "spot-2",
+        "parking_spots": {"spot_id": "B2"},
+        "guest_name": None,
+    }
+    service = ReservationService(
+        supabase_client=InMemorySupabase(user_id_overlaps=[conflict]),
+        logger=None,
+    )
+
+    with pytest.raises(UserReservationConflictException) as error:
+        service.create_reservation(
+            user_id="teams-user",
+            start=datetime.fromisoformat("2026-10-24T18:30:00+02:00"),
+            end=datetime.fromisoformat("2026-10-24T21:00:00+02:00"),
+            attendees=("Test User", "test@example.com"),
+            parking_id="P_Pas",
+            parking_name="Parking przy pasażu",
+            user_group="staff",
+        )
+
+    assert error.value.conflicting_reservations == [conflict]
+
+
 def test_create_reservation_maps_database_user_overlap_race_to_domain_error():
     supabase = InMemorySupabase(
         insert_error=APIError(
@@ -376,6 +447,150 @@ def test_cancel_reservation_is_allowed_exactly_three_hours_before_start(monkeypa
         if query[0] == "reservations" and query[1] is None
     )
     assert ("start_time", "gte", (now + timedelta(hours=3)).isoformat()) in update_query[2]
+    assert ("status", "active") in update_query[2]
+
+
+def test_cancel_reservation_returns_email_details_only_once(monkeypatch):
+    now = datetime.fromisoformat("2026-10-24T12:00:00+02:00")
+    _freeze_service_clock(monkeypatch, now)
+    reservation = {
+        "id": "reservation-1",
+        "user_id": "teams-user",
+        "user_email": "test@example.com",
+        "start_time": (now + timedelta(hours=4)).isoformat(),
+        "end_time": (now + timedelta(hours=5)).isoformat(),
+        "status": "active",
+        "confirmation_email_requested": True,
+        "confirmation_email_sent": True,
+    }
+    service = ReservationService(
+        supabase_client=InMemorySupabase(reservations=[reservation]),
+        logger=None,
+    )
+
+    details = service.cancel_reservation_with_details(
+        user_id="teams-user",
+        event_id="reservation-1",
+    )
+    assert details["confirmation_email_requested"] is True
+    assert details["confirmation_email_sent"] is True
+
+
+def test_edit_reservation_is_rejected_within_three_hours_of_start(monkeypatch):
+    now = datetime.fromisoformat("2026-10-24T12:00:00+02:00")
+    _freeze_service_clock(monkeypatch, now)
+    reservation = {
+        "id": "reservation-1",
+        "status": "active",
+        "start_time": (now + timedelta(hours=2, minutes=59)).isoformat(),
+        "end_time": (now + timedelta(hours=4)).isoformat(),
+    }
+    supabase = InMemorySupabase(reservations=[reservation])
+    service = ReservationService(supabase_client=supabase, logger=None)
+
+    with pytest.raises(ReservationEditTooLateException):
+        service.update_reservation_time(
+            "reservation-1",
+            now + timedelta(hours=5),
+            now + timedelta(hours=6),
+        )
+
+    assert reservation["start_time"] == (now + timedelta(hours=2, minutes=59)).isoformat()
+
+
+def test_edit_reservation_requires_new_start_at_least_three_hours_ahead(monkeypatch):
+    now = datetime.fromisoformat("2026-10-24T12:00:00+02:00")
+    _freeze_service_clock(monkeypatch, now)
+    reservation = {
+        "id": "reservation-1",
+        "status": "active",
+        "start_time": (now + timedelta(hours=4)).isoformat(),
+        "end_time": (now + timedelta(hours=5)).isoformat(),
+    }
+    supabase = InMemorySupabase(reservations=[reservation])
+    service = ReservationService(supabase_client=supabase, logger=None)
+
+    with pytest.raises(ReservationEditTooLateException):
+        service.update_reservation_time(
+            "reservation-1",
+            now + timedelta(hours=2, minutes=59),
+            now + timedelta(hours=4),
+        )
+
+    assert reservation["start_time"] == (now + timedelta(hours=4)).isoformat()
+
+
+def test_edit_reservation_is_allowed_exactly_three_hours_before_start(monkeypatch):
+    now = datetime.fromisoformat("2026-10-24T12:00:00+02:00")
+    _freeze_service_clock(monkeypatch, now)
+    reservation = {
+        "id": "reservation-1",
+        "status": "active",
+        "start_time": (now + timedelta(hours=4)).isoformat(),
+        "end_time": (now + timedelta(hours=5)).isoformat(),
+    }
+    service = ReservationService(
+        supabase_client=InMemorySupabase(reservations=[reservation]),
+        logger=None,
+    )
+
+    assert service.update_reservation_time(
+        "reservation-1",
+        now + timedelta(hours=3),
+        now + timedelta(hours=4),
+    )
+    assert reservation["start_time"] == (now + timedelta(hours=3)).isoformat()
+    assert service.cancel_reservation_with_details(
+        user_id="teams-user",
+        event_id="reservation-1",
+    ) is None
+
+
+def test_confirmation_email_status_is_persisted():
+    reservation = {
+        "id": "reservation-1",
+        "status": "active",
+    }
+    service = ReservationService(
+        supabase_client=InMemorySupabase(reservations=[reservation]),
+        logger=None,
+    )
+
+    assert service.update_confirmation_email_status(
+        reservation_id="reservation-1",
+        requested=True,
+        sent=True,
+    )
+    assert reservation["confirmation_email_requested"] is True
+    assert reservation["confirmation_email_sent"] is True
+
+
+def test_update_reservation_time_persists_guest_details(monkeypatch):
+    now = datetime.fromisoformat("2026-10-24T12:00:00+02:00")
+    _freeze_service_clock(monkeypatch, now)
+    reservation = {
+        "id": "reservation-1",
+        "status": "active",
+        "start_time": (now + timedelta(hours=4)).isoformat(),
+        "end_time": (now + timedelta(hours=5)).isoformat(),
+        "is_guest": False,
+        "guest_name": None,
+    }
+    service = ReservationService(
+        supabase_client=InMemorySupabase(reservations=[reservation]),
+        logger=None,
+    )
+
+    assert service.update_reservation_time(
+        reservation_id="reservation-1",
+        new_start=now + timedelta(days=1),
+        new_end=now + timedelta(days=1, hours=2),
+        is_guest=True,
+        guest_name="Jan Kowalski",
+    )
+
+    assert reservation["is_guest"] is True
+    assert reservation["guest_name"] == "Jan Kowalski"
 
 
 def test_parser_prompts_for_date_when_occupancy_prediction_date_is_missing():
@@ -467,6 +682,248 @@ def test_parser_recognizes_incomplete_guest_reservation_and_leaves_times_missing
     assert intent.params["time_end"] == (None, 0.0)
 
 
+def test_parser_leaves_default_parking_undefined_for_role_based_selection():
+    intent = parser_mock.parse(
+        "zarezerwuj mi miejsce w sobotę od 10 do 12",
+        reference_date=date(2026, 11, 2),
+    )
+
+    assert "parking_id" not in intent.params
+
+
+def test_delete_parser_does_not_assume_first_reservation_when_no_number_is_given():
+    intent = parser_mock.parse("anuluj", reference_date=date(2026, 11, 9))
+
+    assert intent.type == "delete_reservation"
+    assert intent.params["reservation_id"] == (None, 0.0)
+
+
+def test_edit_command_shows_reservations_before_asking_for_number():
+    auth_service = Mock()
+    auth_service.is_user_registered.return_value = True
+    auth_service.get_user.return_value = {"email": "user@example.com", "role": "student"}
+    reservation_service = Mock()
+    reservation_service.get_upcoming_reservations.return_value = [
+        {
+            "id": "reservation-1",
+            "start": {"dateTime": "2026-11-10T06:00:00+01:00"},
+            "end": {"dateTime": "2026-11-10T10:00:00+01:00"},
+            "extendedProperties": {"private": {"spot_id": "M1"}},
+            "parking_name": "Parking przy Polince",
+        },
+        {
+            "id": "reservation-2",
+            "start": {"dateTime": "2026-11-10T17:00:00+01:00"},
+            "end": {"dateTime": "2026-11-10T20:00:00+01:00"},
+            "extendedProperties": {"private": {"spot_id": "M2"}},
+            "parking_name": "Parking przy Polince",
+        },
+    ]
+    handler = TeamsMessageHandler(
+        reservation_service=reservation_service,
+        auth_service=auth_service,
+        logger=Mock(),
+    )
+    activity = Mock()
+    activity.from_property.id = "teams-user"
+    activity.from_property.name = "User"
+    activity.from_property.role = "user"
+    activity.text = "edytuj"
+    activity.timestamp = None
+    turn_context = Mock()
+    turn_context.activity = activity
+    turn_context.send_activity = AsyncMock()
+
+    asyncio.run(handler.handle_message(turn_context, config={}))
+
+    sent_messages = [
+        call.args[0]
+        for call in turn_context.send_activity.await_args_list
+    ]
+    reservation_list_index = next(
+        index for index, message in enumerate(sent_messages)
+        if "Oto Twoje nadchodzące rezerwacje" in message
+    )
+    edit_prompt_index = next(
+        index for index, message in enumerate(sent_messages)
+        if "Podaj numer rezerwacji, którą chcesz edytować" in message
+    )
+    assert "Parking przy Polince" in sent_messages[reservation_list_index]
+    assert "06:00–10:00" in sent_messages[reservation_list_index]
+    assert "17:00–20:00" in sent_messages[reservation_list_index]
+    assert reservation_list_index < edit_prompt_index
+    assert handler.sessions["teams-user"].pending_param == "reservation_index"
+
+
+def test_edit_command_lists_and_asks_for_selection_before_applying_supplied_details():
+    auth_service = Mock()
+    auth_service.is_user_registered.return_value = True
+    auth_service.get_user.return_value = {
+        "email": "user@example.com",
+        "role": "student",
+    }
+    reservation_service = Mock()
+    reservation_service.get_upcoming_reservations.return_value = [
+        {
+            "id": "reservation-1",
+            "start": {"dateTime": "2026-11-20T09:00:00+01:00"},
+            "end": {"dateTime": "2026-11-20T11:00:00+01:00"},
+            "extendedProperties": {"private": {"spot_id": "A1"}},
+            "parking_name": "Parking przy Polince",
+            "is_guest": False,
+            "guest_name": None,
+        }
+    ]
+    reservation_service.update_reservation_time.return_value = True
+    handler = TeamsMessageHandler(
+        reservation_service=reservation_service,
+        auth_service=auth_service,
+        logger=Mock(),
+    )
+    activity = Mock()
+    activity.from_property.id = "teams-user"
+    activity.from_property.name = "User"
+    activity.from_property.role = "user"
+    activity.text = (
+        "edytuj rezerwację na 2026-11-16 od 10 do 12 "
+        "dla gościa Jan Kowalski"
+    )
+    activity.timestamp = None
+    turn_context = Mock()
+    turn_context.activity = activity
+    turn_context.send_activity = AsyncMock()
+
+    asyncio.run(handler.handle_message(turn_context, config={}))
+
+    assert not reservation_service.update_reservation_time.called
+    assert handler.sessions["teams-user"].pending_param == "reservation_index"
+    sent_messages = [
+        call.args[0]
+        for call in turn_context.send_activity.await_args_list
+    ]
+    assert any("Oto Twoje nadchodzące rezerwacje" in message for message in sent_messages)
+    assert sent_messages[-1] == "Podaj numer rezerwacji, którą chcesz edytować:"
+
+    activity.text = "1"
+    asyncio.run(handler.handle_message(turn_context, config={}))
+
+    reservation_service.update_reservation_time.assert_called_once()
+    args, kwargs = reservation_service.update_reservation_time.call_args
+    assert args[0] == "reservation-1"
+    assert args[1].date().isoformat() == "2026-11-16"
+    assert args[1].strftime("%H:%M") == "10:00"
+    assert args[2].strftime("%H:%M") == "12:00"
+    assert kwargs == {"is_guest": True, "guest_name": "Jan Kowalski"}
+    assert not handler.sessions
+    assert any(
+        "Gość: **Jan Kowalski**" in call.args[0]
+        for call in turn_context.send_activity.await_args_list
+    )
+    assert not any(
+        "Podaj nowy dzień rezerwacji" in call.args[0]
+        for call in turn_context.send_activity.await_args_list
+    )
+
+
+def test_edit_parser_extracts_explicit_reservation_number_and_details():
+    intent = parser_mock.parse(
+        "edytuj rezerwację nr 2 na 2026-11-16 od 10 do 12 dla gościa Jan Kowalski",
+        reference_date=date(2026, 11, 2),
+    )
+
+    assert intent.params["reservation_index"] == (2, 0.9)
+    assert intent.params["date"] == ("2026-11-16", 0.9)
+    assert intent.params["time_start"] == ("10:00", 0.9)
+    assert intent.params["time_end"] == ("12:00", 0.9)
+    assert intent.params["is_guest"] == (True, 0.9)
+    assert intent.params["guest_name"] == ("Jan Kowalski", 0.9)
+
+
+def test_guest_name_after_dla_is_recognized_for_edit_and_reservation():
+    edit_intent = parser_mock.parse(
+        "edytuj rezerwację 2 pojutrze 7-19 dla Jan Paryłka",
+        reference_date=date(2026, 11, 13),
+    )
+    reservation_intent = parser_mock.parse(
+        "zarezerwuj pojutrze 7-19 dla Jan Paryłka",
+        reference_date=date(2026, 11, 13),
+    )
+
+    assert edit_intent.params["is_guest"] == (True, 0.9)
+    assert edit_intent.params["guest_name"] == ("Jan Paryłka", 0.9)
+    assert reservation_intent.params["is_guest"] == (True, 0.9)
+    assert reservation_intent.params["guest_name"] == ("Jan Paryłka", 0.9)
+
+
+def test_edit_selection_requires_an_explicit_reservation_number():
+    assert parser_mock.parse_single("reservation_index", "nie") == (None, 0.0)
+
+
+def test_edit_prompts_once_for_combined_details_then_parses_guest_name():
+    reservation_service = Mock()
+    reservation_service.update_reservation_time.return_value = True
+    handler = TeamsMessageHandler(
+        reservation_service=reservation_service,
+        auth_service=Mock(
+            is_user_registered=Mock(return_value=True),
+            get_user=Mock(return_value={"email": "user@example.com", "role": "student"}),
+        ),
+        logger=Mock(),
+    )
+    handler.list_cache["teams-user"] = {
+        1: {
+            "id": "reservation-1",
+            "is_guest": True,
+            "guest_name": "Old Guest",
+        }
+    }
+    turn_context = Mock()
+    turn_context.send_activity = AsyncMock()
+
+    asyncio.run(
+        handler._handle_edit(
+            turn_context,
+            {"user_name": "User"},
+            {"reservation_index": 1, "_selection_prompted": True},
+            "teams-user",
+        )
+    )
+
+    assert handler.sessions["teams-user"].pending_param == "edit_details"
+    assert turn_context.send_activity.await_args.args[0] == teams_handler_module.EDIT_DETAILS_QUESTION
+
+    activity = Mock()
+    activity.from_property.id = "teams-user"
+    activity.from_property.name = "User"
+    activity.from_property.role = "user"
+    activity.text = "pojutrze 7-19 dla Jan Paryłka"
+    activity.timestamp = None
+    turn_context.activity = activity
+
+    asyncio.run(handler.handle_message(turn_context, config={}))
+
+    reservation_service.update_reservation_time.assert_called_once()
+    assert reservation_service.update_reservation_time.call_args.kwargs == {
+        "is_guest": True,
+        "guest_name": "Jan Paryłka",
+    }
+    assert not handler.sessions
+    assert not any(
+        "Podaj imię i nazwisko gościa" in call.args[0]
+        for call in turn_context.send_activity.await_args_list
+    )
+
+
+@pytest.mark.parametrize("text", ["jednak nie", "cofnij", "przestań"])
+def test_reservation_flow_exit_phrases_are_distinct_from_delete_command(text):
+    assert parser_mock.parse_cancel(text)
+
+
+def test_delete_command_is_not_treated_as_reservation_flow_exit():
+    assert not parser_mock.parse_cancel("anuluj")
+    assert parser_mock.parse("anuluj").type == "delete_reservation"
+
+
 def test_time_range_answer_fills_start_and_end_without_follow_up_question(monkeypatch):
     auth_service = Mock()
     auth_service.is_user_registered.return_value = True
@@ -482,7 +939,6 @@ def test_time_range_answer_fills_start_and_end_without_follow_up_question(monkey
             "date": ("2026-11-03", 0.9),
             "time_start": (None, 0.0),
             "time_end": (None, 0.0),
-            "parking_id": ("P_Pol", 0.9),
             "is_guest": (False, 0.9),
         },
         pending_param="time_start",
@@ -509,7 +965,6 @@ def test_time_range_answer_fills_start_and_end_without_follow_up_question(monkey
             "date": "2026-11-03",
             "time_start": "10:00",
             "time_end": "14:00",
-            "parking_id": "P_Pol",
             "is_guest": False,
         },
         user_id="teams-user",
@@ -518,6 +973,121 @@ def test_time_range_answer_fills_start_and_end_without_follow_up_question(monkey
         "Do której godziny?" in call.args[0]
         for call in turn_context.send_activity.await_args_list
     )
+
+
+def test_delete_without_reservation_number_prompts_and_can_be_cancelled():
+    auth_service = Mock()
+    auth_service.is_user_registered.return_value = True
+    auth_service.get_user.return_value = {"email": "user@example.com", "role": "student"}
+    reservation_service = Mock()
+    reservation_service.get_upcoming_reservations.return_value = [
+        {"id": "reservation-1"},
+        {"id": "reservation-2"},
+    ]
+    handler = TeamsMessageHandler(
+        reservation_service=reservation_service,
+        auth_service=auth_service,
+        logger=Mock(),
+    )
+    handler._handle_list = AsyncMock()
+    activity = Mock()
+    activity.from_property.id = "teams-user"
+    activity.from_property.name = "User"
+    activity.from_property.role = "user"
+    activity.text = "anuluj"
+    activity.timestamp = None
+    turn_context = Mock()
+    turn_context.activity = activity
+    turn_context.send_activity = AsyncMock()
+
+    asyncio.run(handler.handle_message(turn_context, config={}))
+
+    reservation_service.cancel_reservation.assert_not_called()
+    assert handler.sessions["teams-user"].pending_param == "reservation_id"
+    assert any(
+        "podaj numer rezerwacji" in call.args[0].lower()
+        for call in turn_context.send_activity.await_args_list
+    )
+
+    activity.text = "cofnij"
+    asyncio.run(handler.handle_message(turn_context, config={}))
+
+    reservation_service.cancel_reservation.assert_not_called()
+    assert "teams-user" not in handler.sessions
+    assert turn_context.send_activity.await_args_list[-1].args[0] == "Jasne, zostawiam bez zmian. 👍"
+
+
+def test_reservation_flow_can_be_cancelled_with_jednak_nie():
+    auth_service = Mock()
+    auth_service.is_user_registered.return_value = True
+    auth_service.get_user.return_value = {"email": "user@example.com", "role": "student"}
+    handler = TeamsMessageHandler(
+        reservation_service=Mock(),
+        auth_service=auth_service,
+        logger=Mock(),
+    )
+    handler.sessions["teams-user"] = Session(
+        intent_type="reserve_spot",
+        collected_params={"date": ("2026-11-10", 0.9)},
+        pending_param="time_start",
+        required_params=["date", "time_start", "time_end"],
+        created_at=datetime.now(),
+    )
+    activity = Mock()
+    activity.from_property.id = "teams-user"
+    activity.from_property.name = "User"
+    activity.from_property.role = "user"
+    activity.text = "jednak nie"
+    activity.timestamp = None
+    turn_context = Mock()
+    turn_context.activity = activity
+    turn_context.send_activity = AsyncMock()
+
+    asyncio.run(handler.handle_message(turn_context, config={}))
+
+    assert "teams-user" not in handler.sessions
+    assert any(
+        call.args == ("Jasne, zostawiam bez zmian. 👍",)
+        for call in turn_context.send_activity.await_args_list
+    )
+
+
+@pytest.mark.parametrize("pending_param", ["time_start", "time_end"])
+def test_invalid_time_answer_stops_reservation_instead_of_prompting_again(pending_param):
+    auth_service = Mock()
+    auth_service.is_user_registered.return_value = True
+    auth_service.get_user.return_value = {"email": "user@example.com", "role": "student"}
+    handler = TeamsMessageHandler(
+        reservation_service=Mock(),
+        auth_service=auth_service,
+        logger=Mock(),
+    )
+    handler.sessions["teams-user"] = Session(
+        intent_type="reserve_spot",
+        collected_params={
+            "date": ("2026-11-10", 0.9),
+            "time_start": ("10:00", 0.9) if pending_param == "time_end" else (None, 0.0),
+            "time_end": (None, 0.0),
+        },
+        pending_param=pending_param,
+        required_params=["date", "time_start", "time_end"],
+        created_at=datetime.now(),
+    )
+    activity = Mock()
+    activity.from_property.id = "teams-user"
+    activity.from_property.name = "User"
+    activity.from_property.role = "user"
+    activity.text = "aa"
+    activity.timestamp = None
+    turn_context = Mock()
+    turn_context.activity = activity
+    turn_context.send_activity = AsyncMock()
+
+    asyncio.run(handler.handle_message(turn_context, config={}))
+
+    assert "teams-user" not in handler.sessions
+    assert any("formacie HH:MM" in call.args[0] for call in turn_context.send_activity.await_args_list)
+    assert not any("Do której godziny?" in call.args[0] for call in turn_context.send_activity.await_args_list)
 
 
 def test_occupancy_prediction_handler_formats_model_result(monkeypatch):
@@ -570,6 +1140,7 @@ def test_handler_sends_confirmation_email_after_user_consent(monkeypatch):
     handler.sessions["teams-user"] = Session(
         intent_type="reserve_spot",
         collected_params={
+            "reservation_id": "reservation-1",
             "spot": "A1",
             "parking_name": "Parking PWr",
             "day": "poniedziałek 02.11",
@@ -602,6 +1173,56 @@ def test_handler_sends_confirmation_email_after_user_consent(monkeypatch):
     assert email_sender.call_args.kwargs["attachment_name"] == "Polinka.png"
     assert not handler.sessions
     assert "Wysłano potwierdzenie" in turn_context.send_activity.await_args.args[0]
+
+
+@pytest.mark.parametrize(
+    ("requested", "confirmation_sent", "send_cancellation_email"),
+    [(True, True, True), (True, False, False), (False, False, False)],
+)
+def test_cancellation_email_requires_a_previously_sent_confirmation(
+    monkeypatch,
+    requested,
+    confirmation_sent,
+    send_cancellation_email,
+):
+    email_sender = Mock(return_value=True)
+    monkeypatch.setattr(
+        teams_handler_module,
+        "send_reservation_cancellation_email",
+        email_sender,
+    )
+    reservation_service = Mock()
+    reservation_service.cancel_reservation_with_details.return_value = {
+        "confirmation_email_requested": requested,
+        "confirmation_email_sent": confirmation_sent,
+        "user_email": "user@example.com",
+        "start_time": "2026-11-10T09:00:00+01:00",
+        "end_time": "2026-11-10T11:00:00+01:00",
+        "parking_name": "Parking PWr",
+        "parking_spots": {"spot_id": "A1"},
+    }
+    handler = TeamsMessageHandler(
+        reservation_service=reservation_service,
+        auth_service=Mock(),
+        logger=Mock(),
+    )
+    turn_context = Mock()
+    turn_context.send_activity = AsyncMock()
+
+    asyncio.run(
+        handler._delete_by_id(
+            turn_context,
+            "teams-user",
+            "reservation-1",
+            {},
+        )
+    )
+
+    assert email_sender.called is send_cancellation_email
+    reservation_service.cancel_reservation_with_details.assert_called_once_with(
+        user_id="teams-user",
+        event_id="reservation-1",
+    )
 
 
 def test_guest_booking_reports_no_spots_before_prompting_for_guest_name():
@@ -643,6 +1264,95 @@ def test_guest_booking_reports_no_spots_before_prompting_for_guest_name():
 
 
 @pytest.mark.parametrize(
+    ("role", "day", "start", "failed_parking_ids", "selected_parking_id"),
+    [
+        ("student", "2026-10-23", "14:30", ["P_Pol"], "P_D20D21"),
+        ("student", "2026-10-24", "10:00", ["P_Pol"], "P_SKS"),
+        ("staff", "2026-10-23", "10:00", ["P_D20D21", "P_HW"], "P_Pol"),
+        ("phd", "2026-10-24", "10:00", ["P_D20D21", "P_HW"], "P_SKS"),
+    ],
+)
+def test_default_reservation_falls_back_in_role_specific_parking_order(
+    role,
+    day,
+    start,
+    failed_parking_ids,
+    selected_parking_id,
+):
+    reservation_service = Mock()
+    reservation_service.create_reservation.side_effect = [
+        *[SpotNotFoundException() for _ in failed_parking_ids],
+        {
+            "id": "reservation-1",
+            "extendedProperties": {"private": {"spot_id": "A1"}},
+        },
+    ]
+    handler = TeamsMessageHandler(
+        reservation_service=reservation_service,
+        auth_service=Mock(get_user=Mock(return_value={"role": role})),
+        logger=Mock(),
+    )
+    turn_context = Mock()
+    turn_context.send_activity = AsyncMock()
+
+    asyncio.run(
+        handler._handle_reserve(
+            turn_context=turn_context,
+            user_metadata={"user_name": "Test User", "user_email": "test@example.com"},
+            params={
+                "date": day,
+                "time_start": start,
+                "time_end": "11:00",
+                "is_guest": False,
+            },
+            user_id="teams-user",
+        )
+    )
+
+    assert [
+        call.kwargs["parking_id"]
+        for call in reservation_service.create_reservation.call_args_list
+    ] == failed_parking_ids + [selected_parking_id]
+    assert handler.sessions["teams-user"].collected_params["parking_name"] == {
+        "P_Pol": "Parking przy Polince",
+        "P_D20D21": "Parking przy budynkach D-20 i D-21",
+        "P_HW": "Parking przy Hoene-Wrońskiego",
+        "P_SKS": "Parking SKS",
+    }[selected_parking_id]
+
+
+def test_explicit_reservation_parking_does_not_fall_back_to_another_parking():
+    reservation_service = Mock()
+    reservation_service.create_reservation.side_effect = SpotNotFoundException()
+    handler = TeamsMessageHandler(
+        reservation_service=reservation_service,
+        auth_service=Mock(get_user=Mock(return_value={"role": "student"})),
+        logger=Mock(),
+    )
+    turn_context = Mock()
+    turn_context.send_activity = AsyncMock()
+
+    asyncio.run(
+        handler._handle_reserve(
+            turn_context=turn_context,
+            user_metadata={"user_name": "Test User", "user_email": "test@example.com"},
+            params={
+                "date": "2026-10-24",
+                "time_start": "10:00",
+                "time_end": "11:00",
+                "parking_id": "P_Pol",
+                "is_guest": False,
+            },
+            user_id="teams-user",
+        )
+    )
+
+    reservation_service.create_reservation.assert_called_once()
+    assert reservation_service.create_reservation.call_args.kwargs["parking_id"] == "P_Pol"
+    assert "Brak wolnych miejsc" in turn_context.send_activity.await_args.args[0]
+
+
+@pytest.mark.parametrize(
     ("parking_id", "map_filename"),
     [
         ("P_D20D21", "D20D21.png"),
@@ -653,6 +1363,7 @@ def test_guest_booking_reports_no_spots_before_prompting_for_guest_name():
 def test_reservation_confirmation_attaches_matching_parking_map(parking_id, map_filename):
     reservation_service = Mock()
     reservation_service.create_reservation.return_value = {
+        "id": "reservation-1",
         "extendedProperties": {"private": {"spot_id": "A1"}}
     }
     handler = TeamsMessageHandler(
@@ -731,4 +1442,5 @@ def test_handler_relinks_new_teams_id_to_existing_user_by_email():
         user_id="new-teams-id",
         user_name="User",
     )
-    turn_context.send_activity.assert_not_awaited()
+    assert turn_context.send_activity.await_count == 1
+    assert "Jestem botem rezerwacji" in turn_context.send_activity.await_args.args[0]

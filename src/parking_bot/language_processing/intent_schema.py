@@ -9,6 +9,7 @@ IntentType = Literal[
     "show_rules",
     "edit_reservation",
     "predict_occupancy",
+    "show_help",
 ]
 
 #Poniżej progu parametr traktowany jest jak brakujący
@@ -25,19 +26,20 @@ class Intent:
 
 REQUIRED_PARAMS: dict[str, list[str]] = {
     "list_reservations": [],
-    "edit_reservation": ["reservation_index", "date", "time_start", "time_end"],
+    "edit_reservation": [],
     "delete_reservation": [],  # logika warunkowa w handlerze
     "reserve_spot": ["date", "time_start", "time_end"],
     "show_available": [],  # logika w handlerze
     "show_rules": [],
     "predict_occupancy": ["date"],
+    "show_help": [],
 }
 
 PARAM_QUESTIONS: dict[str, dict[str, str]] = {
     "reserve_spot": {
-        "date": "Na kiedy chcesz zarezerwować? (np. jutro, piątek, 24.06)",
-        "time_start": "Od której godziny? (np. 10:00)",
-        "time_end": "Do której godziny? (np. 14:00)",
+        "date": "Na kiedy chcesz zarezerwować? (np. jutro, piątek, 24.06; napisz „cofnij”, aby przerwać)",
+        "time_start": "Od której godziny? (np. 10:00; napisz „cofnij”, aby przerwać)",
+        "time_end": "Do której godziny? (np. 14:00; napisz „cofnij”, aby przerwać)",
     },
     "delete_reservation": {
         "date": "Z którego dnia chcesz usunąć rezerwację? (np. jutro, 24.06)",
@@ -51,10 +53,7 @@ PARAM_QUESTIONS: dict[str, dict[str, str]] = {
         "duration": "Na jak długo? (np. 2 godziny, 30 minut)",
     },
     "edit_reservation": {
-        "reservation_index": "Podaj numer rezerwacji, którą chcesz edytować:",
-        "date": "Podaj nowy dzień dla rezerwacji (np. jutro, 2026-10-23):",
-        "time_start": "Podaj nową godzinę rozpoczęcia (np. 12:00):",
-        "time_end": "Podaj nową godzinę zakończenia (np. 14:00):"
+        "reservation_index": "Podaj numer rezerwacji, którą chcesz edytować:"
     },
     "show_rules": {},
     "predict_occupancy": {

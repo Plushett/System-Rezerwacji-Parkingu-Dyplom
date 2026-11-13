@@ -110,6 +110,33 @@ def test_due_reminder_is_sent_and_not_sent_twice():
     email_sender.assert_called_once()
 
 
+def test_reminder_is_not_due_more_than_three_hours_before_start():
+    start = datetime.now(timezone.utc) + timedelta(hours=3, minutes=30)
+    reservation = {
+        "id": "reservation-early",
+        "status": "active",
+        "reminder_status": "pending",
+        "reminder_claimed_at": None,
+        "reminder_sent_at": None,
+        "user_email": "user@example.com",
+        "start_time": start.isoformat(),
+        "end_time": (start + timedelta(hours=1)).isoformat(),
+        "parking_name": "Parking PWr",
+        "spot_id": "A1",
+        "parking_spots": None,
+    }
+    email_sender = Mock(return_value=True)
+    service = ReservationReminderService(
+        ReminderDatabase([reservation]),
+        Mock(),
+        email_sender,
+    )
+
+    assert service.send_due_reminders() == 0
+    email_sender.assert_not_called()
+    assert reservation["reminder_status"] == "pending"
+
+
 def test_failed_reminder_send_returns_reservation_to_pending():
     start = datetime.now(timezone.utc) + timedelta(hours=3)
     reservation = {

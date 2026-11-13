@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 from services.email_service import send_reservation_reminder
 
 PL_TZ = ZoneInfo("Europe/Warsaw")
-REMINDER_LEAD_TIME = timedelta(hours=4)
+REMINDER_LEAD_TIME = timedelta(hours=3)
 CLAIM_TIMEOUT = timedelta(minutes=10)
 
 
