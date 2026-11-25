@@ -1,7 +1,6 @@
 import asyncio
 import logging
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
 from supabase import create_client, Client
 
 from config import settings as conf
@@ -15,14 +14,6 @@ from bot.teams_bot import TeamsBotApp
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application."""
     app = FastAPI(title="Parking reservation bot - Teams Edition", version="1.0.0")
-
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["http://localhost:5173"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
 
     @app.on_event("startup")
     def startup_event():

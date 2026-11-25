@@ -13,3 +13,6 @@ __pycache__/
 
 # migracje Supabase
 supabase/migrations/
+
+# Testy sprawdzające wprowadzane zmiany
+src/test/

@@ -1,0 +1,11 @@
+﻿intencja;liczba;dokladnosc_intencji;dokladnosc_intencji_i_parametrow
+delete_reservation;5;0.80;0.80
+edit_reservation;4;0.75;0.75
+list_reservations;6;1.00;1.00
+none;6;1.00;1.00
+predict_occupancy;7;1.00;1.00
+reserve_spot;25;1.00;0.76
+show_available;9;0.78;0.67
+show_help;4;1.00;1.00
+show_rules;3;1.00;1.00
+RAZEM;69;0.94;0.84

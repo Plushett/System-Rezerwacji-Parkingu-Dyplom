@@ -48,6 +48,8 @@ class ReservationReminderService:
             "guest_name, parking_spots(spot_id)"
         ).eq("status", "active").eq(
             "reminder_status", "pending"
+        ).eq(
+            "confirmation_email_requested", True
         ).gt("start_time", now_iso).lte("start_time", due_before).execute()
 
         sent_count = 0
@@ -60,7 +62,9 @@ class ReservationReminderService:
                 "status", "active"
             ).eq("reminder_status", "pending").gt(
                 "start_time", now_iso
-            ).lte("start_time", due_before).execute()
+            ).lte("start_time", due_before).eq(
+                "confirmation_email_requested", True
+            ).execute()
 
             if not claim.data:
                 continue

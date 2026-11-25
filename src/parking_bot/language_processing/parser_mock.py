@@ -6,7 +6,7 @@ def parse(text: str, reference_date: date | None = None) -> Intent | None:
     text_lower = text.lower().strip()
     ref_date = reference_date or date.today()
 
-    if any(word in text_lower for word in ["usuń rezerwację", "skasuj", "anuluj rezerwację", "usun", "anuluj"]):
+    if any(word in text_lower for word in ["usuń rezerwację", "usuń rezerwacje", "skasuj", "anuluj rezerwację", "usun", "usuń", "anuluj"]):
         number_match = re.search(r'\b(?:nr|numer)?\s*(\d+)\b', text_lower)
         reservation_id = int(number_match.group(1)) if number_match else None
         return Intent(
@@ -86,7 +86,10 @@ def parse(text: str, reference_date: date | None = None) -> Intent | None:
             },
         )
 
-    if "wolne" in text_lower or "jakie miejsca" in text_lower or "sprawdź" in text_lower:
+    if any(
+        keyword in text_lower
+        for keyword in ["wolne", "dostępne", "sprawdź", "sprawdz", "jakie miejsca", "ile miejsc"]
+    ):
         start_time, end_time = _get_times(text_lower)
         parking_id = _get_parking_id(text_lower)
 
@@ -150,7 +153,7 @@ def parse_single(param: str, text: str, reference_date: date | None = None) -> P
         nums = re.findall(r'\d+', text_lower)
         if nums:
             return (int(nums[0]), 0.9)
-        return (None, 0.0) if param == "reservation_index" else (1, 0.9)
+        return (None, 0.0)
 
     if param == "date":
         target_date = _get_explicit_date(text_lower, ref_date)
@@ -257,6 +260,8 @@ def _get_explicit_date(text: str, ref_date: date) -> str | None:
     weekday = _get_weekday(text)
     if weekday is not None:
         days_until = (weekday - ref_date.weekday()) % 7
+        if days_until == 0:
+            days_until = 7
         return (ref_date + timedelta(days=days_until)).isoformat()
 
     iso_match = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", text)

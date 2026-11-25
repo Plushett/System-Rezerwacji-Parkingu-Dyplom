@@ -33,13 +33,6 @@ def get_config(env_path=ENV_PATH):
         config["SUPABASE_KEY"] = os.getenv("SUPABASE_KEY")
         config["RENDER_URL"] = os.getenv("RENDER_URL")
 
-        config["PARSER_API_KEY"] = os.getenv("PARSER_API_KEY")
-        config["PARSER_HTTP_PROXY"] = os.getenv("PARSER_HTTP_PROXY")
-        config["PARSER_HEADERS"] = {
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        }
-
     except Exception as e:
         print(f"Error loading configuration: {e}")
         return None

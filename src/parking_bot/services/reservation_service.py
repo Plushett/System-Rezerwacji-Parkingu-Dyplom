@@ -11,6 +11,9 @@ class ReservationCancellationTooLateException(Exception):
 class ReservationEditTooLateException(Exception):
     """Raised when a reservation cannot be edited within three hours of its start."""
 
+class ReservationStartTooSoonException(Exception):
+    """Raised when a new reservation starts less than three hours from now."""
+
 class SpotNotFoundException(Exception):
     """Wyjątek rzucany, gdy brak wolnych miejsc."""
     pass
@@ -73,6 +76,18 @@ class ReservationService:
             return False
 
         return True
+
+    def validate_reservation_start(self, start: datetime) -> None:
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=PL_TZ)
+        else:
+            start = start.astimezone(PL_TZ)
+
+        if start < datetime.now(PL_TZ) + timedelta(hours=3):
+            raise ReservationStartTooSoonException(
+                "Rezerwacji można dokonać najwcześniej na 3 godziny przed jej rozpoczęciem. "
+                "Wybierz termin rozpoczynający się co najmniej 3 godziny od teraz."
+            )
 
     def list_available_spots(self, parking_id: str, date, time_start, time_end) -> dict:
         """Zwraca listę wolnych miejsc dla konkretnego parkingu w danym przedziale czasowym."""
@@ -211,6 +226,32 @@ class ReservationService:
 
         return conflicts
 
+    @staticmethod
+    def _normalize_guest_name(guest_name: str) -> str:
+        return " ".join(guest_name.split()).casefold()
+
+    def _get_conflicting_guest_reservations(
+        self,
+        guest_name: str,
+        start_iso: str,
+        end_iso: str,
+        exclude_reservation_id: str | None = None,
+    ) -> list:
+        normalized_name = self._normalize_guest_name(guest_name)
+        reservations = self.supabase.table("reservations").select(
+            "id, guest_name, start_time, end_time, parking_name, spot_id, "
+            "parking_spots(spot_id)"
+        ).eq("is_guest", True).eq("status", "active").lt(
+            "start_time", end_iso
+        ).gt("end_time", start_iso).execute().data or []
+
+        return [
+            reservation for reservation in reservations
+            if reservation.get("id") != exclude_reservation_id
+            and self._normalize_guest_name(reservation.get("guest_name") or "")
+            == normalized_name
+        ]
+
     def create_reservation(
         self, 
         user_id: str, 
@@ -238,6 +279,8 @@ class ReservationService:
         if end <= start:
             raise ValueError("Godzina zakończenia musi być późniejsza niż godzina rozpoczęcia.")
 
+        self.validate_reservation_start(start)
+
         if not self.validate_parking_hours(start, end):
             raise ValueError("Rezerwacja jest możliwa wyłącznie w godzinach pracy parkingów: 06:00 – 22:30.")
 
@@ -248,6 +291,19 @@ class ReservationService:
         end_iso = end.isoformat()
         user_name, user_email = attendees
         user_email = user_email.strip().lower() if user_email else None
+
+        if is_guest and guest_name and guest_name.strip():
+            guest_conflicts = self._get_conflicting_guest_reservations(
+                guest_name,
+                start_iso,
+                end_iso,
+            )
+            if guest_conflicts:
+                raise UserReservationConflictException(
+                    f"Gość **{guest_name.strip()}** ma już aktywną rezerwację "
+                    "nachodzącą na ten termin.",
+                    guest_conflicts,
+                )
 
         if not is_guest:
             conflicts = self._get_conflicting_user_reservations(
@@ -388,6 +444,7 @@ class ReservationService:
         new_end: datetime,
         is_guest: bool | None = None,
         guest_name: str | None = None,
+        user_group: str = "student",
     ) -> bool:
         try:
             if new_start.tzinfo is None:
@@ -401,7 +458,7 @@ class ReservationService:
 
             cutoff = datetime.now(PL_TZ) + timedelta(hours=3)
             reservation_res = self.supabase.table("reservations").select(
-                "start_time"
+                "id, start_time, parking_id, is_guest, guest_name"
             ).eq("id", reservation_id).eq("status", "active").execute()
             reservation = next(
                 (
@@ -422,8 +479,48 @@ class ReservationService:
                 current_start = current_start.astimezone(PL_TZ)
             if current_start < cutoff or new_start < cutoff:
                 raise ReservationEditTooLateException(
-                    "La edycja rezerwacji jest możliwa najpóźniej 3 godziny przed jej rozpoczęciem."
+                    "Edycja rezerwacji jest możliwa najpóźniej 3 godziny przed jej rozpoczęciem."
                 )
+
+            if new_end <= new_start:
+                raise ValueError("Godzina zakończenia musi być późniejsza niż godzina rozpoczęcia.")
+            if not self.validate_parking_hours(new_start, new_end):
+                raise ValueError(
+                    "Rezerwacja jest możliwa wyłącznie w godzinach pracy parkingów: 06:00 – 22:30."
+                )
+
+            parking_id = reservation.get("parking_id")
+            if not parking_id or not self.validate_user_parking_access(
+                user_group,
+                parking_id,
+                new_start,
+            ):
+                raise PermissionError(
+                    "Brak uprawnień do rezerwacji miejsca na tym parkingu dla Twojej grupy użytkowników "
+                    "w podanych godzinach."
+                )
+
+            updated_is_guest = (
+                is_guest if is_guest is not None
+                else bool(reservation.get("is_guest", False))
+            )
+            updated_guest_name = (
+                guest_name if guest_name is not None
+                else reservation.get("guest_name")
+            )
+            if updated_is_guest and updated_guest_name and updated_guest_name.strip():
+                guest_conflicts = self._get_conflicting_guest_reservations(
+                    updated_guest_name,
+                    new_start.isoformat(),
+                    new_end.isoformat(),
+                    exclude_reservation_id=reservation_id,
+                )
+                if guest_conflicts:
+                    raise UserReservationConflictException(
+                        f"Gość **{updated_guest_name.strip()}** ma już aktywną "
+                        "rezerwację nachodzącą na ten termin.",
+                        guest_conflicts,
+                    )
 
             update_data: dict[str, str | bool | None] = {
                 "start_time": new_start.isoformat(),
@@ -444,7 +541,11 @@ class ReservationService:
                 "start_time", cutoff.isoformat()
             ).select("id").execute()
             return bool(result.data)
+        except UserReservationConflictException:
+            raise
         except ReservationEditTooLateException:
+            raise
+        except (PermissionError, ValueError):
             raise
         except Exception as e:
             if self.logger:

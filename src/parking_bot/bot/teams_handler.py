@@ -24,6 +24,7 @@ from services.reservation_service import (
     ReservationService,
     ReservationCancellationTooLateException,
     ReservationEditTooLateException,
+    ReservationStartTooSoonException,
     SpotNotFoundException,
     UserReservationConflictException,
 )
@@ -34,7 +35,10 @@ SOURCE_DIR = str(Path(__file__).resolve().parents[2])
 if SOURCE_DIR not in sys.path:
     sys.path.insert(0, SOURCE_DIR)
 
-from prediction.prediction_model import ParkingPredictor
+from prediction.prediction_model import (
+    ParkingPredictor,
+    PredictionDateOutOfRangeError,
+)
 
 PARKING_MAPS = {
     "P_D20D21": (
@@ -539,10 +543,15 @@ class TeamsMessageHandler:
     async def _handle_predict_occupancy(self, turn_context: TurnContext, params: dict) -> None:
         target_date = date.fromisoformat(params["date"])
         is_event = bool(params.get("is_event", False))
-        occupancy = self.parking_predictor.predict_occupancy(
-            target_date=target_date,
-            is_event=is_event,
-        )
+        try:
+            occupancy = self.parking_predictor.predict_occupancy(
+                target_date=target_date,
+                is_event=is_event,
+            )
+        except PredictionDateOutOfRangeError as error:
+            await turn_context.send_activity(f"⚠️ {error}")
+            return
+
         occupancy_percent = round(occupancy * 100)
 
         if occupancy_percent < 40:
@@ -675,46 +684,50 @@ class TeamsMessageHandler:
 
     async def _handle_show_rules(self, turn_context: TurnContext, user_id: str) -> None:
         rules_text = (
-            "📜 **Zasady korzystania z systemu rezerwacji miejsc parkingowych:**\n\n"
-            "1. Każdy użytkownik może mieć maksymalnie 3 aktywne rezerwacje w tym samym czasie.\n"
-            "2. Rezerwacje można anulować do 30 minut przed planowanym rozpoczęciem.\n"
-            "3. W przypadku konfliktu rezerwacji (np. brak dostępnych miejsc), system poinformuje o tym i zasugeruje alternatywne terminy.\n"
-            "4. Użytkownicy powinni korzystać z systemu zgodnie z regulaminem uczelni i zasadami bezpieczeństwa.\n"
-            "5. Wszelkie próby obejścia systemu lub nadużycia mogą skutkować blokadą konta.\n\n"
-            "Dziękujemy za przestrzeganie zasad i życzymy udanych rezerwacji! 🅿️"
+            "📜 **Zasady rezerwacji miejsc:**\n\n"
+            "1. Rezerwacja obejmuje cztery parkingi - przy Polince, przy ul. Hoene-Wrońskiego, przy budynkach D20/D21 oraz przy SKS.\n"
+            "2. Parkingi działają między godzinami 6:00 a 22:30. \n"
+            "3. W tygodniu, dla studentów dostępny jest cały dzień parking przy Polince, oraz parkingu przy ul. Hoene-Wrońskiego i budynkach D20/D21 po godzinie 14:30\n"
+            "4. Dla doktorantów i pracowników w tygodniu dostępne są wszystkie trzy parkingi, jednak przy rezerwacji priorytet mają parkingu przy ul. Hoene-Wrońskiego i budynkach D20/D21, przeznaczone dla tej grupy.\n"
+            "5. W weekend dodatkowo dostępny jest parking przy SKS (bud. C-18) w godzinach 6:00 - 22:30.\n"
+            "6. Zarezerwować, anulować rezerwację oraz edytować rezerwację można najpóźniej trzy godziny przed planowanym przyjazdem.\n\n"
+            "Życzymy udanych rezerwacji! 🅿️"
         )
         await turn_context.send_activity(rules_text)
 
     async def _handle_delete(self, turn_context: TurnContext, user_id: str, params: dict, user_name: str | None = None) -> None:
         idx = params.get("reservation_id")
-        user_list_cache = self.list_cache.get(user_id, {})
-        
-        events = self.reservation_service.get_upcoming_reservations(user_id=user_id, user_name=user_name)
-        if not events:
-            await turn_context.send_activity(VOCABULARY["no_reservation"])
-            return
-
-        if len(events) == 1 and idx is None:
-            await self._delete_by_id(turn_context, user_id, events[0]["id"], user_list_cache)
-            return
-
         try:
             idx = int(idx) if idx is not None else None
         except (TypeError, ValueError):
             idx = None
 
-        if idx and idx in user_list_cache:
-            await self._delete_by_id(turn_context, user_id, user_list_cache[idx]["id"], user_list_cache)
-        else:
-            await self._handle_list(turn_context=turn_context, user_id=user_id, user_name=user_name)
-            self.sessions[user_id] = Session(
-                intent_type="delete_reservation",
-                collected_params={},
-                pending_param="reservation_index" if "reservation_index" in REQUIRED_PARAMS.get("delete_reservation", []) else "reservation_id",
-                required_params=["reservation_id"],
-                created_at=datetime.now(tz=PL_TZ)
+        user_list_cache = self.list_cache.get(user_id, {})
+        if params.get("_selection_prompted") and idx and idx in user_list_cache:
+            await self._delete_by_id(
+                turn_context,
+                user_id,
+                user_list_cache[idx]["id"],
+                user_list_cache,
             )
-            await turn_context.send_activity("🤔Z powyższej listy podaj numer rezerwacji, którą chcesz usunąć. \n\nNapisz 'cofnij', jeżeli to pomyłka.")
+            return
+
+        self.list_cache.pop(user_id, None)
+        await self._handle_list(turn_context=turn_context, user_id=user_id, user_name=user_name)
+        if not self.list_cache.get(user_id):
+            return
+
+        self.sessions[user_id] = Session(
+            intent_type="delete_reservation",
+            collected_params={"_selection_prompted": True},
+            pending_param="reservation_id",
+            required_params=["reservation_id"],
+            created_at=datetime.now(tz=PL_TZ)
+        )
+        await turn_context.send_activity(
+            "🤔 Z powyższej listy podaj numer rezerwacji, którą chcesz usunąć.\n\n"
+            "Napisz „cofnij”, jeżeli to pomyłka."
+        )
 
     async def _delete_by_id(self, turn_context: TurnContext, user_id: str, reservation_id: str, user_list_cache: dict) -> None:
         try:
@@ -904,6 +917,8 @@ class TeamsMessageHandler:
 
         guest_name = params.get("guest_name") or res_info.get("guest_name")
         is_guest = bool(res_info.get("is_guest", False) or params.get("is_guest"))
+        db_user = self.auth_service.get_user(user_id)
+        user_group = db_user.get("role", "student") if db_user else "student"
         try:
             if params.get("guest_name"):
                 success = self.reservation_service.update_reservation_time(
@@ -912,14 +927,24 @@ class TeamsMessageHandler:
                     new_end,
                     is_guest=True,
                     guest_name=params["guest_name"],
+                    user_group=user_group,
                 )
             else:
                 success = self.reservation_service.update_reservation_time(
                     res_id,
                     new_start,
                     new_end,
+                    user_group=user_group,
                 )
         except ReservationEditTooLateException as error:
+            await turn_context.send_activity(f"❌ {error}")
+            return
+        except UserReservationConflictException as error:
+            await turn_context.send_activity(
+                self._format_user_conflict_message(error)
+            )
+            return
+        except (PermissionError, ValueError) as error:
             await turn_context.send_activity(f"❌ {error}")
             return
         if success:
@@ -943,6 +968,12 @@ class TeamsMessageHandler:
         user_tz = self._get_user_tz(user_id)
         time_start = datetime.strptime(f"{date_str} {time_start_str}", "%Y-%m-%d %H:%M").replace(tzinfo=user_tz)
         time_end = datetime.strptime(f"{date_str} {time_end_str}", "%Y-%m-%d %H:%M").replace(tzinfo=user_tz)
+
+        try:
+            self.reservation_service.validate_reservation_start(time_start)
+        except ReservationStartTooSoonException as error:
+            await turn_context.send_activity(f"❌ {error}")
+            return
 
         db_user = self.auth_service.get_user(user_id)
         user_group = db_user.get("role", "student") if db_user else "student"
@@ -1033,6 +1064,9 @@ class TeamsMessageHandler:
                 await turn_context.send_activity(
                     self._format_user_conflict_message(error)
                 )
+                return
+            except ReservationStartTooSoonException as error:
+                await turn_context.send_activity(f"❌ {error}")
                 return
 
         if event is None:

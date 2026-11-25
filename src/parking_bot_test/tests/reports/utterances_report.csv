@@ -1,0 +1,70 @@
+﻿id;wypowiedz;oczekiwana_intencja;rozpoznana_intencja;intencja_ok;parametry_ok;bledne_parametry
+1;zarezerwuj miejsce jutro od 10 do 12;reserve_spot;reserve_spot;True;True;
+2;chciałbym zarezerwować parking na piątek 9-15;reserve_spot;reserve_spot;True;True;
+3;rezerwacja na pojutrze od 8:30 do 16:00;reserve_spot;reserve_spot;True;True;
+4;potrzebuję miejsca na parkingu jutro 12-14;reserve_spot;reserve_spot;True;True;
+5;zarezerwuj mi miejsce 15.12.2026 od 7 do 9;reserve_spot;reserve_spot;True;True;
+6;zarezerwuj miejsce 2026-12-15 10:00-12:00;reserve_spot;reserve_spot;True;False;time_start,time_end
+7;zarezerwuj miejsce w sobotę od 10 do 12;reserve_spot;reserve_spot;True;False;date
+8;zarezerwuj miejsce w niedzielę od 10 do 12;reserve_spot;reserve_spot;True;False;date
+9;zarezerwuj miejsce w środę od 10 do 12;reserve_spot;reserve_spot;True;False;date
+10;zarezerwuj miejsce we wtorek od 10 do 12;reserve_spot;reserve_spot;True;True;
+11;zarezerwuj parking przy polince jutro 10-12;reserve_spot;reserve_spot;True;True;
+12;zarezerwuj parking na hoene-wrońskiego jutro 15-17;reserve_spot;reserve_spot;True;True;
+13;zarezerwuj miejsce na sks w sobotę 10-12;reserve_spot;reserve_spot;True;True;
+14;zarezerwuj miejsce przy d-20 jutro 15-17;reserve_spot;reserve_spot;True;True;
+15;zarezerwuj miejsce przy pasażu jutro 15-17;reserve_spot;reserve_spot;True;True;
+16;zarezerwuj miejsce dla gościa Jan Nowak jutro 10-12;reserve_spot;reserve_spot;True;True;
+17;rezerwacja dla gościa Anna Kowalska w piątek 9-11;reserve_spot;reserve_spot;True;True;
+18;zarezerwuj miejsce dla gościa jutro 10-12;reserve_spot;reserve_spot;True;False;guest_name
+19;zarezerwuj miejsce jutro;reserve_spot;reserve_spot;True;True;
+20;zarezerwuj miejsce;reserve_spot;reserve_spot;True;True;
+21;ZAREZERWUJ MIEJSCE JUTRO OD 10 DO 12;reserve_spot;reserve_spot;True;True;
+22;zarezerwuj miejsce od 10 do 12;reserve_spot;reserve_spot;True;False;date
+23;zarezerwuj parking dziś 18-20;reserve_spot;reserve_spot;True;True;
+24;zarezerwuj miejsce w poniedziałek 8-10;reserve_spot;reserve_spot;True;True;
+25;zarezerwuj miejsce w czwartek od 13 do 15;reserve_spot;reserve_spot;True;True;
+26;moje rezerwacje;list_reservations;list_reservations;True;True;
+27;pokaż moje rezerwacje;list_reservations;list_reservations;True;True;
+28;lista rezerwacji;list_reservations;list_reservations;True;True;
+29;wypisz moje rezerwacje;list_reservations;list_reservations;True;True;
+30;sprawdź rezerwacje;list_reservations;list_reservations;True;True;
+31;co mam zarezerwowane? lista;list_reservations;list_reservations;True;True;
+32;usuń rezerwację;delete_reservation;delete_reservation;True;True;
+33;anuluj rezerwację nr 2;delete_reservation;delete_reservation;True;True;
+34;skasuj rezerwację numer 1;delete_reservation;delete_reservation;True;True;
+35;chcę anulować rezerwację;delete_reservation;none;False;False;
+36;usun rezerwacje;delete_reservation;delete_reservation;True;True;
+37;edytuj rezerwację;edit_reservation;edit_reservation;True;True;
+38;zmień termin rezerwacji nr 1 na jutro 10-12;edit_reservation;edit_reservation;True;True;
+39;przestaw rezerwację na piątek 12-14;edit_reservation;edit_reservation;True;True;
+40;chcę zmienić godziny rezerwacji;edit_reservation;none;False;False;
+41;jakie miejsca są wolne jutro;show_available;show_available;True;True;
+42;ile miejsc jest wolnych w piątek od 10 do 12;show_available;show_available;True;True;
+43;czy są dostępne miejsca jutro;show_available;show_available;True;True;
+44;wolne miejsca dziś;show_available;show_available;True;True;
+45;jakie miejsca są wolne na polince jutro 8-10;show_available;show_available;True;True;
+46;sprawdź wolne miejsca jutro;show_available;show_available;True;True;
+47;sprawdz wolne miejsca jutro;show_available;list_reservations;False;False;
+48;pokaz wolne miejsca w piatek;show_available;list_reservations;False;False;
+49;ile miejsc jest dostępnych w sobotę;show_available;show_available;True;False;date
+50;prognoza obłożenia na jutro;predict_occupancy;predict_occupancy;True;True;
+51;jak zajęty będzie parking w piątek;predict_occupancy;predict_occupancy;True;True;
+52;przewidywane obłożenie 2026-12-15;predict_occupancy;predict_occupancy;True;True;
+53;prognoza zapełnienia na pojutrze;predict_occupancy;predict_occupancy;True;True;
+54;jakie będzie obłożenie parkingu 15.12.2026;predict_occupancy;predict_occupancy;True;True;
+55;prognoza obłożenia w dniu eventu 2026-12-15;predict_occupancy;predict_occupancy;True;True;
+56;prognoza;predict_occupancy;predict_occupancy;True;True;
+57;zasady;show_rules;show_rules;True;True;
+58;jakie są zasady korzystania z parkingu;show_rules;show_rules;True;True;
+59;regulamin;show_rules;show_rules;True;True;
+60;pomoc;show_help;show_help;True;True;
+61;co potrafisz;show_help;show_help;True;True;
+62;jakie masz funkcje;show_help;show_help;True;True;
+63;co umiesz?;show_help;show_help;True;True;
+64;dzień dobry;none;none;True;True;
+65;jaka jest pogoda jutro;none;none;True;True;
+66;asdfgh;none;none;True;True;
+67;dziękuję;none;none;True;True;
+68;2+2;none;none;True;True;
+69;kiedy otwarcie biblioteki;none;none;True;True;
