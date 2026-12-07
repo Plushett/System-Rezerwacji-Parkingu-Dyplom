@@ -4,6 +4,7 @@
 To bot do zarezerwowania miejsc na parkingach kampusu głównego Politechniki Wrocławskiej.
 Zamiast formularza, wystarczy napisać zwykłą wiadomość np.
 > zarezerwuj miejsce przy polince jutro 10-14
+
 Bot sam wyciągnie z wiadomości datę, godziny, parking, a jeżeli czegoś brakuje to dopyta.
 
 Na początku pyta o uczelniany adres (`@student.pwr.edu.pl` lub `@pwr.edu.pl`) i po domenie rozpoznaje, czy jesteś studentem czy pracownikiem/doktorantem. Od tego zależy, do jakich parkingów będziesz mieć dostęp.
