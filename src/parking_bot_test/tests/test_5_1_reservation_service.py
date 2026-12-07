@@ -31,7 +31,7 @@ def book(svc, user="u1", email="u1@student.pwr.edu.pl", day=WED, start="10:00", 
                                   user_group=group, **kw)
 
 
-# ============================================================ godziny pracy (FR-08)
+#godziny pracy (FR-08)
 @pytest.mark.req("FR-08", "SYS-06")
 @pytest.mark.parametrize("start,end,ok", [
     ("05:30", "08:00", True), ("05:29", "08:00", False), ("20:00", "22:30", True),
@@ -65,7 +65,7 @@ def test_out_of_hours_reservation_rejected_and_not_stored(svc, db, clock):
     assert db.reservations() == []
 
 
-# ============================================================ reguły dostępu (SYS-06, tabela 2.10)
+#reguły dostępu (SYS-06, tabela 2.10)
 @pytest.mark.req("SYS-06")
 @pytest.mark.parametrize("group,parking,day,start,allowed", [
     ("student", "P_Pol", WED, "05:30", True),
@@ -94,7 +94,7 @@ def test_forbidden_parking_raises_and_nothing_is_saved(svc, db, clock):
     assert db.reservations() == []
 
 
-# ============================================================ reguła 3 godzin (FR-18)
+#reguła 3 godzin (FR-18)
 @pytest.mark.req("FR-18")
 def test_creation_exactly_three_hours_ahead_is_allowed(svc, clock):
     clock.set(dt(WED, "07:00"))
@@ -195,8 +195,6 @@ def test_edit_unknown_reservation_returns_false(svc, clock):
 
 
 @pytest.mark.req("FR-16")
-@pytest.mark.xfail(reason="BŁĄD W KODZIE: update_reservation_time wywołuje .update(...).select('id') – w postgrest-py 0.10.8 builder "
-                          "update nie ma metody select(), więc edycja zawsze kończy się komunikatem o błędzie bazy", strict=False)
 def test_edit_changes_time_and_resets_reminder(svc, db, clock):
     created = book(svc, day=SAT)
     db.tables["reservations"][0].update(reminder_status="sent", reminder_sent_at="2026-12-04T10:00:00+01:00")
@@ -216,7 +214,7 @@ def test_edit_into_own_other_reservation_gives_conflict_error(svc, db, clock):
         svc.update_reservation_time(first["id"], dt(SAT, "13:00"), dt(SAT, "15:00"))
 
 
-# ============================================================ tworzenie rezerwacji (FR-07, FR-09, FR-10)
+#tworzenie rezerwacji (FR-07, FR-09, FR-10)
 @pytest.mark.req("FR-07")
 def test_create_reservation_stores_expected_row(svc, db, clock):
     result = book(svc, email="  Jan.Kowalski@Student.PWr.edu.pl ")
@@ -302,7 +300,7 @@ def test_parking_without_spots_raises(svc, db, clock):
         book(svc)
 
 
-# ============================================================ gość (FR-12)
+#gość (FR-12)
 @pytest.mark.req("FR-12")
 def test_guest_reservation_is_saved_on_creators_account(svc, db, clock):
     result = book(svc, is_guest=True, guest_name="Anna Nowak")
@@ -331,7 +329,7 @@ def test_guest_reservation_does_not_block_users_own_parking(svc, db, clock):
     assert book(svc, parking="P_D20D21", group="phd") is not None
 
 
-# ============================================================ dostępność (FR-20)
+#dostępność (FR-20)
 @pytest.mark.req("FR-20")
 def test_list_available_spots_counts_only_overlapping_reservations(svc, db, clock):
     book(svc, start="10:00", end="12:00")
@@ -370,7 +368,7 @@ def test_availability_marks_parkings_closed_outside_opening_hours(svc, db, clock
     assert all(parking["access_denied"] for parking in result)
 
 
-# ============================================================ lista rezerwacji (FR-15)
+#lista rezerwacji (FR-15)
 @pytest.mark.req("FR-15")
 def test_upcoming_reservations_sorted_and_without_cancelled_or_past(svc, db, clock):
     db.add_user("u1", "u1@student.pwr.edu.pl")

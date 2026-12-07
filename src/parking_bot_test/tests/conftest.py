@@ -1,8 +1,6 @@
 """Wspólne fixtury i raport śledzenia wymagań.
-
 Dostosowanie do projektu: jeśli struktura katalogów jest inna niż  <root>/src/{bot,services,...}
-oraz <root>/prediction, zmień ścieżki w sekcji PATHS.
-"""
+oraz <root>/prediction, należy zmienić ścieżki w sekcji PATHS."""
 import asyncio
 import csv
 import logging
@@ -15,15 +13,15 @@ from types import SimpleNamespace
 
 import pytest
 
-# ---------------------------------------------------------------- PATHS
-ROOT = Path(__file__).resolve().parents[2]      # = src/
-CODE_ROOT = ROOT / "parking_bot"                # tu leżą bot/, services/, language_processing/, config/
-for p in (CODE_ROOT, ROOT):                     # ROOT (src) potrzebny dla prediction/
+#PATHS
+ROOT = Path(__file__).resolve().parents[2] # = src/
+CODE_ROOT = ROOT / "parking_bot" # tu leżą bot/, services/, language_processing/, config/
+for p in (CODE_ROOT, ROOT): # ROOT (src) potrzebny dla prediction/
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 sys.path.insert(0, str(Path(__file__).parent))
 
-try:  # w środowisku bez zainstalowanego `supabase` wystarczy atrapa typu Client
+try:  #w środowisku bez zainstalowanego supabase wystarczy atrapa typu Client
     import supabase  # noqa: F401
 except ModuleNotFoundError:  # pragma: no cover
     stub = types.ModuleType("supabase")
@@ -31,8 +29,8 @@ except ModuleNotFoundError:  # pragma: no cover
     stub.create_client = lambda *a, **k: None
     sys.modules["supabase"] = stub
 
-from fakes import FakeSupabase  # noqa: E402
-from helpers import PL  # noqa: E402
+from fakes import FakeSupabase  #noqa: E402
+from helpers import PL  #noqa: E402
 
 from bot.teams_handler import TeamsMessageHandler  # noqa: E402
 from services.auth_service import AuthService  # noqa: E402
@@ -43,7 +41,7 @@ import bot.teams_handler as handler_module  # noqa: E402
 REPORT_DIR = Path(__file__).parent / "reports"
 
 
-# ---------------------------------------------------------------- fixtury bazowe
+# fixtury bazowe
 @pytest.fixture
 def logger():
     return logging.getLogger("tests")
@@ -88,7 +86,7 @@ def clock(monkeypatch):
     return FrozenClock(monkeypatch, datetime(2026, 12, 1, 8, 0, tzinfo=PL))
 
 
-# ---------------------------------------------------------------- bot
+#bot
 class FakePredictor:
     def __init__(self):
         self.value, self.error, self.calls = 0.5, None, []
@@ -186,7 +184,7 @@ def chat(make_chat):
     return make_chat("u1")
 
 
-# ---------------------------------------------------------------- śledzenie wymagań (5.3.1)
+# śledzenie wymagań (5.3.1)
 _results: dict[str, list] = {}
 
 

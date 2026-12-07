@@ -28,7 +28,7 @@ def mk(db, user="u1", start="10:00", end="12:00", **kw):
     return db.add_reservation(user_id=user, user_email=email, start=at(DAY, start), end=at(DAY, end), **kw)
 
 
-# ======================================================================= ograniczenia bazy
+# ograniczenia bazy
 @pytest.mark.req("NFR-05", "FR-10")
 def test_db_rejects_overlapping_reservations_on_same_spot(db):
     mk(db, "a", spot_id=db.spot_ids("P_Pol")[0])
@@ -64,7 +64,7 @@ def test_db_user_overlap_does_not_apply_to_guest_reservations(db):
 def test_db_ranges_are_half_open(db):
     s = db.spot_ids("P_Pol")[0]
     mk(db, "a", "10:00", "12:00", spot_id=s)
-    mk(db, "a", "12:00", "14:00", spot_id=s)       # styk: dozwolony
+    mk(db, "a", "12:00", "14:00", spot_id=s)
     mk(db, "a", "08:00", "10:00", spot_id=s)
     assert len(db.reservations()) == 3
 
@@ -100,7 +100,7 @@ def test_db_defaults_for_new_reservation(db):
     assert row["confirmation_email_requested"] is False and row["confirmation_email_sent"] is False
 
 
-# ======================================================================= spójność aplikacja ↔ baza (wyścigi)
+# spójność aplikacja <-> baza 
 def _book(svc, user, parking="P_D20D21", start="10:00", end="12:00", email=None, **kw):
     return svc.create_reservation(user_id=user, start=at(DAY, start), end=at(DAY, end), attendees=(user, email or f"{user}@student.pwr.edu.pl"),
                                   parking_id=parking, parking_name=parking, user_group="staff", **kw)
@@ -227,7 +227,7 @@ def test_service_methods_survive_database_errors(db, svc, auth, logger):
     assert auth.register_user("u1", "a@b.pl", "A", "student") is False
 
 
-# ======================================================================= przypomnienia (FR-14)
+# przypomnienia (FR-14)
 def _reminder(db, sent=None, ok=True):
     calls = [] if sent is None else sent
 
@@ -373,7 +373,7 @@ def test_reminder_loop_continues_after_cycle_error(db):
     assert len(attempts) >= 3
 
 
-# ======================================================================= sesje i pamięć podręczna (NFR)
+# sesje i pamięć podręczna (NFR)
 def test_session_cache_configuration(handler):
     assert handler.sessions.maxsize == 1000 and handler.sessions.ttl == 1000
     assert handler.list_cache.ttl == 1000
@@ -417,7 +417,7 @@ def test_bot_ignores_empty_and_bot_messages(handler, db):
     assert sent == []
 
 
-# ======================================================================= interfejs HTTP (SYS-03)
+# interfejs HTTP (SYS-03)
 @pytest.mark.req("SYS-03")
 def test_http_endpoint_rejects_wrong_content_type_and_invalid_json(db, svc, auth, logger, predictor, outbox):
     from fastapi import FastAPI

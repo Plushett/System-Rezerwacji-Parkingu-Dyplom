@@ -2,7 +2,7 @@
 
 ### Wymagania
 
-- Python 3.10+
+- Python 3.11+
 - konto i projekt w Supabase
 - [Bot Framework Emulator](https://github.com/microsoft/BotFramework-Emulator/releases) – symuluje klienta Teams
 
@@ -17,7 +17,7 @@ python -m venv .venv
 # Linux / macOS
 source .venv/bin/activate
 
-pip install -r requirements.txt
+pip install -r ../../requirements/requirements.txt
 ```
 
 ### 2. Utworzenie bazy Supabase

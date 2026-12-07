@@ -5,6 +5,7 @@ from supabase import Client
 from zoneinfo import ZoneInfo
 PL_TZ = ZoneInfo("Europe/Warsaw")
 
+#Klasy wyjątków dla ReservationService opracowane z wykorzystaniem narzędzi AI
 class ReservationCancellationTooLateException(Exception):
     """Raised when a reservation is within three hours of its start time."""
 

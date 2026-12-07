@@ -1,3 +1,4 @@
+-- Migracja przygotowana z pomocą narzędzi AI na podstawie schematu projektu.
 create extension if not exists btree_gist;
 
 create table public.parkings (

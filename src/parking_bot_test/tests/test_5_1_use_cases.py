@@ -16,7 +16,7 @@ def reserve_text(day, start="10:00", end="12:00", extra=""):
     return f"zarezerwuj miejsce {fmt(day)} od {start} do {end} {extra}".strip()
 
 
-# ======================================================================= UC-01 weryfikacja i rejestracja
+#UC-01 weryfikacja i rejestracja
 @pytest.mark.req("UC-01", "FR-01", "FR-02")
 def test_uc01_university_email_from_channel_asks_only_for_role(make_chat, db):
     c = make_chat("new", email="Jan@Student.PWr.edu.pl", register=False, greeted=False)
@@ -93,7 +93,7 @@ def test_fr03_welcome_is_sent_once_with_hours_and_hint(make_chat):
     assert "Cześć! Jestem botem" not in c.say("moje rezerwacje")
 
 
-# ======================================================================= UC-02 rezerwacja (ścieżka główna)
+#UC-02 rezerwacja (ścieżka główna)
 @pytest.mark.req("UC-02", "FR-07", "FR-13", "FR-14")
 def test_uc02_main_scenario_with_email_confirmation(chat, db, outbox):
     out = chat.say(reserve_text(WED))
@@ -157,7 +157,7 @@ def test_uc02_alt_user_aborts_with_cofnij(chat, db):
     chat.say(f"zarezerwuj miejsce {fmt(WED)}")
     assert "zostawiam bez zmian" in chat.say("cofnij")
     assert db.reservations() == []
-    assert "Nie rozumiem" not in chat.say("moje rezerwacje")           # sesja została wyczyszczona
+    assert "Nie rozumiem" not in chat.say("moje rezerwacje")
 
 
 @pytest.mark.req("UC-02", "FR-19")
@@ -242,7 +242,7 @@ def test_uc02_map_for_sks(chat, db):
     assert db.reservations()[0]["parking_id"] == "P_SKS" and "[załącznik: SKS.png]" in out
 
 
-# ======================================================================= UC-03 gość
+#UC-03 gość
 @pytest.mark.req("UC-03", "FR-12")
 def test_uc03_guest_with_name_in_one_message(chat, db):
     out = chat.say(reserve_text(WED, extra="dla gościa Jan Nowak"))
@@ -277,7 +277,7 @@ def test_uc03_same_guest_twice_is_rejected(chat, db):
     assert len(db.reservations()) == 1
 
 
-# ======================================================================= UC-04 automatyczny przydział (tabela 4.5)
+#UC-04 automatyczny przydział (tabela 4.5)
 def _fill_sequence(make_chat, db, role, day, start, how_many):
     """Rezerwuje bez wskazania parkingu kolejnymi użytkownikami; zwraca kolejność przydzielonych parkingów."""
     for pid in {"P_Pol", "P_SKS", "P_D20D21", "P_HW"}:
@@ -334,7 +334,7 @@ def test_uc04_user_is_told_which_parking_was_assigned(chat):
     assert "Parking przy Polince" in chat.say(reserve_text(WED))
 
 
-# ======================================================================= UC-05 lista
+#UC-05 lista
 @pytest.mark.req("UC-05", "FR-15")
 def test_uc05_empty_list(chat):
     assert "nie widzę u Ciebie żadnych nadchodzących rezerwacji" in chat.say("moje rezerwacje")
@@ -366,7 +366,7 @@ def test_uc05_does_not_show_cancelled_or_foreign(chat, db):
     assert "nie widzę" in chat.say("lista")
 
 
-# ======================================================================= UC-07 anulowanie
+#UC-07 anulowanie
 @pytest.mark.req("UC-07", "FR-17")
 def test_uc07_cancel_by_number_from_list(chat, db):
     chat.say(reserve_text(WED)); chat.say("nie")
@@ -421,7 +421,7 @@ def test_uc07_no_cancellation_email_when_user_declined_confirmation(chat, db, ou
     assert outbox.cancellations == []
 
 
-# ======================================================================= UC-06 edycja
+#UC-06 edycja
 @pytest.mark.req("UC-06", "FR-16")
 def test_uc06_edit_shows_list_and_asks_for_number(chat, db):
     chat.say(reserve_text(WED)); chat.say("nie")
@@ -445,8 +445,6 @@ def test_uc06_user_aborts_during_edit(chat, db):
 
 
 @pytest.mark.req("UC-06", "FR-16")
-@pytest.mark.xfail(reason="BŁĄD W KODZIE: .update(...).select('id') w postgrest-py 0.10.8 – edycja kończy się komunikatem "
-                          "'Wystąpił błąd podczas aktualizacji rezerwacji w bazie danych'", strict=False)
 def test_uc06_edit_main_scenario(chat, db):
     chat.say(reserve_text(WED)); chat.say("nie")
     chat.say("edytuj rezerwację"); chat.say("1")
@@ -464,7 +462,7 @@ def test_uc06_edit_less_than_three_hours_before_start_refused(chat, db):
     assert "3 godziny" in out
 
 
-# ======================================================================= UC-08 dostępne miejsca
+#UC-08 dostępne miejsca
 @pytest.mark.req("UC-08", "FR-20")
 def test_uc08_availability_for_student_marks_locked_parkings(chat):
     out = chat.say(f"jakie miejsca są wolne {fmt(WED)} od 10:00 do 12:00")
@@ -498,7 +496,7 @@ def test_uc08_full_parking_shows_zero(chat, db):
     assert "❌" in chat.say(f"jakie miejsca są wolne {fmt(WED)} od 10:00 do 12:00")
 
 
-# ======================================================================= UC-09 prognoza
+#UC-09 prognoza
 @pytest.mark.req("UC-09", "FR-21")
 @pytest.mark.parametrize("value,label", [(0.0, "niskie"), (0.39, "niskie"), (0.40, "umiarkowane"), (0.69, "umiarkowane"),
                                         (0.70, "wysokie"), (1.0, "wysokie")])
@@ -527,7 +525,7 @@ def test_uc09_date_out_of_range(chat, predictor):
     assert "Brak prognozy dla tej daty" in out and "%" not in out
 
 
-# ======================================================================= UC-10 zasady i funkcje
+#UC-10 zasady i funkcje
 @pytest.mark.req("UC-10", "FR-22")
 def test_uc10_help_lists_extra_functions(chat):
     out = chat.say("pomoc")
@@ -548,7 +546,7 @@ def test_uc10_rules_match_implemented_rules(chat):
     assert "30 minut" not in out and "maksymalnie 3" not in out and "3 godzin" in out and "22:30" in out
 
 
-# ======================================================================= obsługa błędnych wypowiedzi
+#obsługa błędnych wypowiedzi
 @pytest.mark.req("FR-04")
 def test_unrecognised_message_returns_hint(chat):
     out = chat.say("blablabla")

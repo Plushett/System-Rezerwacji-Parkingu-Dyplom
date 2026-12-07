@@ -17,13 +17,13 @@ Wyniki dla 5.3: `tests/reports/traceability.csv` (wymaganie → testy → wynik)
 ## Jak to działa
 - **Bez sieci i bez Supabase**: `tests/fakes.py` to pamięciowy odpowiednik klienta (select/insert/update/upsert, filtry, `parking_spots(spot_id)`),
   który odwzorowuje ograniczenia bazy: EXCLUDE na miejscu i na użytkowniku (`[)`, tylko `status='active'`, goście pominięci w drugim), FK `spot_id`, CHECK `reminder_status`.
-  Celowo **nie ma** `.select()` po `.update()` – tak jak w postgrest-py 0.10.8.
+  Obsługuje `.select()` po `.update()`, używane przy edycji rezerwacji.
 - **Bot**: `Chat.say("tekst")` wywołuje prawdziwy `TeamsMessageHandler.handle_message` (bez Bot Framework Emulatora); e-maile i model predykcji są atrapami (fixtures `outbox`, `predictor`).
 - **Czas**: testy serwisu zamrażają `datetime.now()` (fixture `clock`, wtorek 1.12.2026 08:00); testy dialogów używają dat ≥ 10 dni od dziś.
 
 ## Znane błędy kodu = testy `xfail` (strict=False)
 Test oznaczony `xfail` opisuje **oczekiwane** zachowanie z pracy; po naprawie kodu zacznie przechodzić (XPASS) – wtedy usuń znacznik.
-Lista (przyczyna jest w `reason` każdego testu): edycja rezerwacji (`.update().select()` w postgrest 0.10.8), brak walidacji kolizji przy edycji,
+Lista (przyczyna jest w `reason` każdego testu): brak walidacji kolizji przy edycji,
 brak pytania o datę (domyślnie dziś), zmyślony tekst „zasady”, brak mapy SKS, rola deklarowana ręcznie mimo domeny e-mail,
 `PermissionError` jako „Ups…”, angielskie nazwy dni (`strftime('%A')`), parser: „sobotę/niedzielę/środę”, „sprawdz/pokaz” bez ogonków,
 „dla gościa jutro” → gość „jutro”, „rezygnuję”, „nie, tak nie chcę”, `2026-12-15 10:00-12:00`.

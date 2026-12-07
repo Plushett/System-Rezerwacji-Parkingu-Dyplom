@@ -17,7 +17,7 @@ from prediction.prediction_model import (
 REF = date(2026, 11, 25)
 
 
-# ---------------------------------------------------------------- 5.1: parser i stabilność
+# 5.1: parser i stabilność
 @pytest.mark.req("FR-04", "SYS-05", "NFR-07")
 def test_parser_is_deterministic_over_repeated_calls():
     text = "zarezerwuj miejsce w sobotę 10:00-12:00 przy polince dla gościa Jan Nowak"
@@ -51,7 +51,7 @@ def test_parser_intent_priority(text, expected):
     assert prs.parse(text, REF).type == expected
 
 
-# ---------------------------------------------------------------- 5.1: dialog wieloetapowy
+# 5.1: dialog wieloetapowy
 @pytest.mark.req("FR-06", "FR-19")
 def test_pending_reservation_dialog_can_switch_to_new_intent(make_chat, db):
     chat = make_chat("switch-user")
@@ -76,7 +76,7 @@ def test_expired_dialog_session_is_removed(make_chat, handler):
     assert "nadchodzących rezerwacji" in chat.say("moje rezerwacje")
 
 
-# ---------------------------------------------------------------- 5.1: kontrakt predykcji
+#  5.1: kontrakt predykcji
 @pytest.mark.req("FR-21")
 def test_prediction_contract_clamps_result_and_rejects_outside_calendar():
     predictor = ParkingPredictor()
@@ -113,7 +113,7 @@ def test_prediction_contract_clamps_result_and_rejects_outside_calendar():
         prediction_module.build_features = original_build_features
 
 
-# ---------------------------------------------------------------- 5.2: kontrola /api/messages z poprawną aktywnością
+#5.2: kontrola /api/messages z poprawną aktywnością
 @pytest.mark.req("SYS-03")
 def test_http_endpoint_accepts_valid_message_activity(db, svc, auth, logger, monkeypatch):
     from fastapi import FastAPI

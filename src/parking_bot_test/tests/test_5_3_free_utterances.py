@@ -33,7 +33,7 @@ def predicted(text):
 
 def param_ok(params, name, expected):
     value, confidence = params.get(name, (None, 0.0))
-    if expected is None:                                    # oczekujemy braku wartości (bot ma dopytać)
+    if expected is None:# oczekiwany brak wartości (bot ma dopytać)
         return value is None or confidence < 0.6
     return value == expected and confidence >= 0.6
 

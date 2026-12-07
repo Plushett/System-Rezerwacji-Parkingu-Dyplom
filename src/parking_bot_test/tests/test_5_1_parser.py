@@ -13,7 +13,7 @@ def val(intent, name):
     return intent.params[name][0]
 
 
-# ---------------------------------------------------------------- rozpoznawanie intencji (FR-04)
+#rozpoznawanie intencji (FR-04)
 @pytest.mark.req("FR-04", "SYS-05")
 @pytest.mark.parametrize("text,expected", [
     ("zarezerwuj miejsce jutro od 10 do 12", "reserve_spot"),
@@ -59,7 +59,7 @@ def test_available_spots_without_diacritics(text):
     assert prs.parse(text, REF).type == "show_available"
 
 
-# ---------------------------------------------------------------- daty (FR-05)
+# daty (FR-05)
 @pytest.mark.req("FR-05")
 @pytest.mark.parametrize("text,expected", [
     ("zarezerwuj miejsce dziś od 10 do 12", "2026-11-25"),
@@ -79,7 +79,7 @@ def test_date_extraction(text, expected):
 
 @pytest.mark.req("FR-05")
 def test_same_weekday_means_next_week():
-    # dziś środa → "środa" oznacza za tydzień, nie dziś
+    # dziś środa -> "środa" oznacza za tydzień, nie dziś
     assert prs._get_explicit_date("w środa", REF) == "2026-12-02"
 
 
@@ -100,7 +100,7 @@ def test_weekday_accusative_forms(text, expected):
     assert val(prs.parse(text, REF), "date") == expected
 
 
-# ---------------------------------------------------------------- godziny (FR-05)
+#godziny (FR-05)
 @pytest.mark.req("FR-05")
 @pytest.mark.parametrize("text,start,end", [
     ("zarezerwuj miejsce jutro od 10 do 12", "10:00", "12:00"),
@@ -121,7 +121,7 @@ def test_missing_times_have_zero_confidence():
     assert intent.params["time_end"][1] < CONFIDENCE_THRESHOLD
 
 
-# ---------------------------------------------------------------- parking (FR-05)
+# parking (FR-05)
 @pytest.mark.req("FR-05")
 @pytest.mark.parametrize("text,parking", [
     ("zarezerwuj miejsce jutro 10-12 przy polince", "P_Pol"),
@@ -143,7 +143,7 @@ def test_no_parking_means_no_parking_param():
     assert "parking_id" not in prs.parse("zarezerwuj miejsce jutro 10-12", REF).params
 
 
-# ---------------------------------------------------------------- gość (FR-12)
+#  gość (FR-12)
 @pytest.mark.req("FR-12")
 def test_guest_with_name():
     p = prs.parse("zarezerwuj miejsce dla gościa Jan Nowak jutro 10-12", REF).params
@@ -163,7 +163,7 @@ def test_regular_reservation_is_not_guest():
     assert prs.parse("zarezerwuj miejsce jutro 10-12", REF).params["is_guest"][0] is False
 
 
-# ---------------------------------------------------------------- usuwanie / edycja / prognoza
+#usuwanie / edycja / prognoza
 @pytest.mark.req("FR-17")
 def test_delete_extracts_reservation_number():
     assert prs.parse("usuń rezerwację nr 3", REF).params["reservation_id"] == (3, 0.9)
@@ -198,7 +198,7 @@ def test_show_available_defaults_to_full_opening_hours():
     assert (p["time_start"][0], p["time_end"][0]) == ("05:30", "22:30")
 
 
-# ---------------------------------------------------------------- potwierdzanie / przerywanie (FR-19)
+# potwierdzanie / przerywanie (FR-19)
 @pytest.mark.req("FR-14")
 @pytest.mark.parametrize("text", ["tak", "Tak", "ok", "okej", "potwierdzam", "jasne"])
 def test_confirmation_positive(text):

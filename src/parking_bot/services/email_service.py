@@ -5,6 +5,7 @@ from email.message import EmailMessage
 from urllib.request import urlopen
 
 
+# Obsługa e-maili została opracowana z pomocą narzędzi AI.
 def _send_email(
     to_email: str,
     subject: str,

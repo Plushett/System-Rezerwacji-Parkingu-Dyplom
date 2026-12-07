@@ -16,10 +16,10 @@ import config.settings as settings_module
 from helpers import SATURDAY, WEDNESDAY, fmt, future_date
 
 WED = future_date(WEDNESDAY)
-CODE_ROOT = Path(settings_module.__file__).resolve().parent.parent      # katalog z bot/, services/, ...
+CODE_ROOT = Path(settings_module.__file__).resolve().parent.parent #katalog z bot/, services/, ...
 
 
-# ---------------------------------------------------------------- NFR-01
+# NFR-01
 @pytest.mark.req("NFR-01", "FR-07")
 def test_nfr01_reservation_possible_in_one_natural_language_message(chat, db):
     out = chat.say(f"zarezerwuj miejsce {fmt(WED)} od 10 do 12")
@@ -32,7 +32,7 @@ def test_nfr01_no_forms_or_calendars_needed_for_guest_reservation(chat, db):
     assert "Zarezerwowałem" in chat.say(f"zarezerwuj miejsce dla gościa Jan Nowak {fmt(WED)} od 10 do 12")
 
 
-# ---------------------------------------------------------------- NFR-02
+#NFR-02
 @pytest.mark.req("NFR-02")
 def test_nfr02_bot_messages_are_in_polish(chat, db):
     english = re.compile(r"\b(error|sorry|please|reservation|invalid|cancelled|your|not found|available)\b", re.I)
@@ -43,7 +43,7 @@ def test_nfr02_bot_messages_are_in_polish(chat, db):
         assert re.search(r"[ąćęłńóśźż]|\b(i|w|na|nie|rezerwacj\w*)\b", text, re.I)
 
 
-# ---------------------------------------------------------------- NFR-03
+# NFR-03
 @pytest.mark.req("NFR-03", "SYS-03")
 def test_nfr03_interface_layer_does_not_touch_the_data_source_directly():
     """Warstwa interfejsu (bot/) nie importuje klienta bazy ani nie wywołuje .table(...)."""
@@ -53,7 +53,7 @@ def test_nfr03_interface_layer_does_not_touch_the_data_source_directly():
         assert ".table(" not in code, path.name
 
 
-# ---------------------------------------------------------------- NFR-06
+# NFR-06
 @pytest.mark.req("NFR-06")
 @pytest.mark.parametrize("text", ["pomoc", "moje rezerwacje", "jakie miejsca są wolne {d}", "zarezerwuj miejsce {d} od 10 do 12",
                                   "prognoza obłożenia na {d}"])
@@ -64,7 +64,7 @@ def test_nfr06_typical_request_is_answered_within_three_seconds(chat, text):
     assert time.perf_counter() - started < 3.0
 
 
-# ---------------------------------------------------------------- NFR-09
+#NFR-09
 @pytest.mark.req("NFR-09")
 def test_nfr09_reservation_row_stores_only_minimal_personal_data(chat, db):
     chat.say(f"zarezerwuj miejsce dla gościa Jan Nowak {fmt(WED)} od 10 do 12")

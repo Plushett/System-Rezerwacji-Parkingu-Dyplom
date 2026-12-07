@@ -89,6 +89,7 @@ def _role_parking_schedule(role: str) -> str:
     )
 
 
+#Klasa obsługi rozmów była rozwijana z pomocą narzędzi AI
 class TeamsMessageHandler:
     def __init__(
         self,

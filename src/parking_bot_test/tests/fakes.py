@@ -1,11 +1,8 @@
-"""Pamięciowy substytut klienta Supabase na potrzeby testów.
-
-Odwzorowuje tylko operacje używane w kodzie (select/insert/update/upsert + filtry) oraz
+"""Pamięciowy substytut klienta Supabase na potrzeby testów, przygotowany z pomocą narzędzi AI.
+Odwzorowuje operacje używane w kodzie (select/insert/update/upsert + filtry) oraz
 ograniczenia z bazy: klucz obcy spot_id, dwa ograniczenia EXCLUDE (reservations_no_spot_overlap,
 reservations_no_user_overlap, półotwarte przedziały, tylko status='active', drugie z pominięciem
-gości) i CHECK na reminder_status. Zachowuje też cechę klienta postgrest 0.10.8:
-konstruktor update() NIE ma metody .select() (tak jak w bibliotece).
-"""
+gości) i CHECK na reminder_status."""
 import copy
 import re
 import threading
@@ -109,10 +106,14 @@ class _Select(_Filter):
 
 
 class _Update(_Filter):
-    # celowo bez .select()/.order(): tak działa postgrest 0.10.8
     def __init__(self, db, name, data):
         super().__init__(db, name)
         self.data = data
+        self.returning_columns = None
+
+    def select(self, *columns):
+        self.returning_columns = ", ".join(columns) or "*"
+        return self
 
     def execute(self):
         with self.db.lock:
@@ -122,7 +123,12 @@ class _Update(_Filter):
                 if self.name == "reservations":
                     self.db.check_reservation(new, ignore=row)
                 row.update(self.data)
-                out.append(copy.deepcopy(row))
+                if self.returning_columns is None:
+                    out.append(copy.deepcopy(row))
+                else:
+                    out.append(
+                        _Select(self.db, self.name, self.returning_columns)._project(row)
+                    )
             return SimpleNamespace(data=out)
 
 
