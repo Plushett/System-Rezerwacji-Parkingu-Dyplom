@@ -28,8 +28,3 @@ brak pytania o datę (domyślnie dziś), zmyślony tekst „zasady”, brak mapy
 `PermissionError` jako „Ups…”, angielskie nazwy dni (`strftime('%A')`), parser: „sobotę/niedzielę/środę”, „sprawdz/pokaz” bez ogonków,
 „dla gościa jutro” → gość „jutro”, „rezygnuję”, „nie, tak nie chcę”, `2026-12-15 10:00-12:00`.
 
-## Dla Copilota – co dostosować
-1. Ścieżki importów: `tests/conftest.py` (sekcja PATHS) zakłada `<root>/src/{bot,services,language_processing,config}` i `<root>/prediction`.
-2. Identyfikatory wymagań w `@pytest.mark.req(...)`: FR-xx, UC-xx, SYS-xx zgodne z rozdziałem 3; `NFR-DATA`, `NFR-AVAIL`, `NFR-PERF` to **robocze** nazwy – podmień na numery z tabeli wymagań niefunkcjonalnych.
-3. Jeśli kod zmieni komunikaty bota, poprawiaj asercje tekstowe (większość sprawdza krótkie fragmenty, np. „Zarezerwowałem”, „3 godziny”).
-4. Gdy coś padnie, najpierw ustal, czy to błąd kodu, czy testu – nie osłabiaj asercji tylko po to, by przeszły.
