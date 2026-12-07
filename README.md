@@ -71,3 +71,6 @@ pytest
 ```
 
 Testy działają na atrapie bazy i nie wymagają połączenia z Supabase. Testy integracyjne z prawdziwą bazą uruchamia się osobno: `RUN_INTEGRATION=1 pytest`.
+
+Przy wsparciu AI opracowano obsługę scenariuszy konwersacyjnych, wysyłkę wiadomości e-mail, migrację początkowego schematu Supabase, atrapę supabase oraz scenariusze wyjątków. 
+Korzystano z narzędzi sztucznej inteligencji również przy formatowaniu pliku README.md oraz README_tests.md. 
