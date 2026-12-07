@@ -1,3 +1,35 @@
+# System Rezerwacji Parkingów na terenie Politechniki Wrocławskiej
+
+## Czym jest bot i jak działa
+To bot do zarezerwowania miejsc na parkingach kampusu głównego Politechniki Wrocławskiej.
+Zamiast formularza, wystarczy napisać zwykłą wiadomość np.
+> zarezerwuj miejsce przy polince jutro 10-14
+Bot sam wyciągnie z wiadomości datę, godziny, parking, a jeżeli czegoś brakuje to dopyta.
+
+Na początku pyta o uczelniany adres (`@student.pwr.edu.pl` lub `@pwr.edu.pl`) i po domenie rozpoznaje, czy jesteś studentem czy pracownikiem/doktorantem. Od tego zależy, do jakich parkingów będziesz mieć dostęp.
+Wiadomości przetwarza zestaw prostych reguł - nie model językowy, więc ta sama wiadomość za każdym razem da ten sam wynik.
+Rezerwacje trzymane są w Supabase, która sama pilnuje, żeby dwie osoby nie zajęły jednocześnie tego samego miejsca.
+Projekt powstał w ramach pracy inżynierskiej. To wersja demonstracyjna (PoC), tzn. działa lokalnie, a nie w prawdziwym Teamsie uczelni.
+
+## Co bot potrafi
+- **Rezerwuje miejsce** na jednym z czterech parkingów: przy Polince (C13), przy D-20/D-21, przy ul. Hoene-Wrońskiego i przy SKS (C18).
+- **Sam wybiera parking**, jeśli żadnego nie podasz. Bierze pierwszy wolny, na którym możesz parkować.
+- **Pilnuje zasad z regulaminu parkingów PWr**, np. student może stanąć na Hoene-Wrońskiego w dzień roboczy dopiero od 17:00. Jeśli rezerwacja łamie zasady, bot ją odrzuci.
+- **Rezerwuje miejsce dla gościa**, np. kogoś zaproszonego na konferencję.
+- **Wysyła mapę parkingu** z zaznaczonym miejscem, żebyś wiedział(a), gdzie stanąć.
+- **Na życzenie wysyła maile**: potwierdzenie od razu i przypomnienie 3 godziny przed rezerwacją.
+- **Pokazuje, edytuje i anuluje rezerwacje.** Zmiany są możliwe najpóźniej 3 godziny przed rozpoczęciem.
+- **Mówi, ile jest wolnych miejsc** w danym dniu.
+- **Prognozuje obłożenie parkingów** z uwzględnieniem kalendarza akademickiego.
+
+Jeśli się pogubisz, napisz `pomoc` albo `zasady`
+
+## Czego bot nie robi
+- **Nie działa w prawdziwym Microsoft Teams.** Testuje się go w Bot Framework Emulator.
+- **Prognoza obłożenia opiera się na danych symulowanych.** Nie było dostępu do prawdziwych danych o zajętości parkingów, więc to raczej pokaz pomysłu niż wiarygodna prognoza.
+- **Nie jest połączony z bramkami na parkingach**, więc nie sprawdza, czy ktoś faktycznie przyjechał.
+- **Miejsca na mapach są poglądowe**, bo parkingi PWr nie mają numeracji miejsc.
+
 ## Uruchomienie lokalne
 
 ### Wymagania
