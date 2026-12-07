@@ -101,7 +101,7 @@ def test_db_defaults_for_new_reservation(db):
 
 
 # ======================================================================= spójność aplikacja ↔ baza (wyścigi)
-def _book(svc, user, parking="P_Pol", start="10:00", end="12:00", email=None, **kw):
+def _book(svc, user, parking="P_D20D21", start="10:00", end="12:00", email=None, **kw):
     return svc.create_reservation(user_id=user, start=at(DAY, start), end=at(DAY, end), attendees=(user, email or f"{user}@student.pwr.edu.pl"),
                                   parking_id=parking, parking_name=parking, user_group="staff", **kw)
 
@@ -114,7 +114,7 @@ def test_spot_taken_between_check_and_insert_is_reported_as_occupied(db, svc):
     def intruder(select):
         if select.columns == "spot_id" and not fired:       # zapytanie o zajęte miejsca w create_reservation
             fired.append(True)
-            mk(db, "rival", spot_id=db.spot_ids("P_Pol")[0])   # konkurent zajmuje miejsce wybrane przez aplikację
+            mk(db, "rival", spot_id=db.spot_ids("P_D20D21")[0])   # konkurent zajmuje miejsce wybrane przez aplikację
 
     db.after_select_hook = intruder
     with pytest.raises(OccupiedSpotException):
@@ -168,7 +168,7 @@ def test_parallel_requests_of_same_user_exactly_one_wins(db, svc):
         except UserReservationConflictException:
             results.append("conflict")
 
-    threads = [threading.Thread(target=worker, args=(p,)) for p in ("P_Pol", "P_HW", "P_D20D21", "P_Pol", "P_HW")]
+    threads = [threading.Thread(target=worker, args=(p,)) for p in ("P_D20D21", "P_HW", "P_D20D21", "P_HW", "P_HW")]
     [t.start() for t in threads]; [t.join() for t in threads]
     assert results.count("ok") == 1
     assert len(db.reservations(user_id="same-user", status="active")) == 1
@@ -181,7 +181,7 @@ def test_no_two_active_reservations_share_a_spot_after_many_random_bookings(db, 
     for i in range(150):
         h = rnd.randrange(6, 20)
         try:
-            _book(svc, f"user{i % 40}", parking=rnd.choice(["P_Pol", "P_HW", "P_D20D21"]), start=f"{h:02d}:00", end=f"{h + rnd.randint(1, 2):02d}:30")
+            _book(svc, f"user{i % 40}", parking=rnd.choice(["P_HW", "P_D20D21"]), start=f"{h:02d}:00", end=f"{h + rnd.randint(1, 2):02d}:30")
         except (SpotNotFoundException, OccupiedSpotException, UserReservationConflictException, ValueError):
             pass
     rows = db.reservations(status="active")
@@ -198,7 +198,7 @@ def test_no_two_active_reservations_share_a_spot_after_many_random_bookings(db, 
 @pytest.mark.req("FR-15")
 def test_user_id_change_keeps_history_and_conflicts(db, svc, auth):
     db.add_user("old", "a@student.pwr.edu.pl")
-    _book(svc, "old", parking="P_Pol", email="a@student.pwr.edu.pl")
+    _book(svc, "old", parking="P_D20D21", email="a@student.pwr.edu.pl")
     assert auth.register_user("new", "a@student.pwr.edu.pl", "A", "student")
     assert len(db.tables["users"]) == 1 and db.tables["users"][0]["user_id"] == "new"
     assert len(svc.get_upcoming_reservations("new")) == 1                 # historia dostępna po e-mailu

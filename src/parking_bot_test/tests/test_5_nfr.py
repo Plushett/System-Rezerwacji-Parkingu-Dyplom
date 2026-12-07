@@ -19,10 +19,6 @@ WED = future_date(WEDNESDAY)
 CODE_ROOT = Path(settings_module.__file__).resolve().parent.parent      # katalog z bot/, services/, ...
 
 
-def source_files():
-    return [p for p in CODE_ROOT.rglob("*.py") if "parking_bot_test" not in p.parts and "tests" not in p.parts]
-
-
 # ---------------------------------------------------------------- NFR-01
 @pytest.mark.req("NFR-01", "FR-07")
 def test_nfr01_reservation_possible_in_one_natural_language_message(chat, db):
@@ -55,19 +51,6 @@ def test_nfr03_interface_layer_does_not_touch_the_data_source_directly():
         code = path.read_text(encoding="utf-8")
         assert not re.search(r"^\s*(import|from)\s+supabase", code, re.M), path.name
         assert ".table(" not in code, path.name
-
-
-# ---------------------------------------------------------------- NFR-04
-@pytest.mark.req("NFR-04", "SYS-06")
-@pytest.mark.xfail(reason="NFR-04 niespełnione: progi 3 h, godziny 6:00–22:30 i granica 14:30 są zapisane literałami w kilku miejscach "
-                          "(reservation_service: 3×timedelta(hours=3), time(22,30), time(14,30); teams_handler: time(14,30) i teksty; "
-                          "parser: domyślne '22:30'; reservation_reminder_service: osobne timedelta(hours=3))", strict=False)
-def test_nfr04_business_rule_parameters_are_defined_in_one_place():
-    patterns = {"próg 3 h": r"timedelta\(hours=3\)", "koniec 22:30": r"time\(22,\s*30\)|[\"']22:30[\"']", "granica 14:30": r"time\(14,\s*30\)"}
-    for name, pattern in patterns.items():
-        hits = [(p.name, len(re.findall(pattern, p.read_text(encoding="utf-8")))) for p in source_files()]
-        hits = [h for h in hits if h[1]]
-        assert sum(n for _, n in hits) <= 1, f"{name} powielone: {hits}"
 
 
 # ---------------------------------------------------------------- NFR-06

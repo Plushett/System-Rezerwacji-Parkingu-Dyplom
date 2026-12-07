@@ -89,7 +89,7 @@ def test_uc01_role_must_match_email_domain(make_chat, db):
 def test_fr03_welcome_is_sent_once_with_hours_and_hint(make_chat):
     c = make_chat("u1", greeted=False)
     first = c.say("moje rezerwacje")
-    assert "Cześć! Jestem botem" in first and "06:00–22:30" in first and "zasady" in first
+    assert "Cześć! Jestem botem" in first and "05:30–22:30" in first and "zasady" in first
     assert "Cześć! Jestem botem" not in c.say("moje rezerwacje")
 
 
@@ -97,8 +97,8 @@ def test_fr03_welcome_is_sent_once_with_hours_and_hint(make_chat):
 @pytest.mark.req("UC-02", "FR-07", "FR-13", "FR-14")
 def test_uc02_main_scenario_with_email_confirmation(chat, db, outbox):
     out = chat.say(reserve_text(WED))
-    assert "Zarezerwowałem miejsce" in out and "10:00 – 12:00" in out and "Polink" in out
-    assert "[załącznik: Polinka.png]" in out                       # FR-13 mapa parkingu
+    assert "Zarezerwowałem miejsce" in out and "10:00 – 12:00" in out and "Parking przy Polince" in out
+    assert "[załącznik: C13.png]" in out                            # FR-13 mapa parkingu
     assert "potwierdzenie" in out and "tak" in out.lower()          # FR-14 pytanie o e-mail
     row = db.reservations()[0]
     assert row["status"] == "active" and row["parking_id"] == "P_Pol"
@@ -107,7 +107,7 @@ def test_uc02_main_scenario_with_email_confirmation(chat, db, outbox):
     assert "Wysłano potwierdzenie" in out
     assert len(outbox.confirmations) == 1
     mail = outbox.confirmations[0]
-    assert mail["to_email"] == "u1@student.pwr.edu.pl" and mail["time_start"] == "10:00" and mail["attachment_name"] == "Polinka.png"
+    assert mail["to_email"] == "u1@student.pwr.edu.pl" and mail["time_start"] == "10:00" and mail["attachment_name"] == "C13.png"
     row = db.reservations()[0]
     assert row["confirmation_email_requested"] is True and row["confirmation_email_sent"] is True
 
@@ -177,7 +177,7 @@ def test_uc02_alt_invalid_time_aborts_process(chat, db):
 @pytest.mark.req("UC-02", "FR-08")
 def test_uc02_alt_outside_opening_hours(chat, db):
     out = chat.say(reserve_text(WED, "21:00", "23:00"))
-    assert "06:00" in out and "22:30" in out and "Zarezerwowałem" not in out
+    assert "05:30" in out and "22:30" in out and "Zarezerwowałem" not in out
     assert db.reservations() == []
 
 
@@ -224,22 +224,22 @@ def test_uc02_forbidden_parking_creates_nothing(chat, db):
 
 
 @pytest.mark.req("UC-02", "FR-13")
-@pytest.mark.parametrize("parking_text,parking_id,map_name", [
-    ("przy polince", "P_Pol", "Polinka.png"),
-    ("na hoene-wrońskiego", "P_HW", "Wronskiego.png"),
-    ("przy d-20", "P_D20D21", "D20D21.png"),
+@pytest.mark.parametrize("parking_text,parking_id,map_name,role", [
+    ("przy polince", "P_Pol", "C13.png", "student"),
+    ("na hoene-wrońskiego", "P_HW", "HW.png", "staff"),
+    ("przy d-20", "P_D20D21", "D20D21.png", "staff"),
 ])
-def test_uc02_map_for_each_parking(make_chat, db, parking_text, parking_id, map_name):
-    c = make_chat("staff1", role="staff", email="s@pwr.edu.pl")
+def test_uc02_map_for_each_parking(make_chat, db, parking_text, parking_id, map_name, role):
+    email = "u@student.pwr.edu.pl" if role == "student" else "s@pwr.edu.pl"
+    c = make_chat("staff1", role=role, email=email)
     out = c.say(reserve_text(WED, extra=parking_text))
     assert db.reservations()[0]["parking_id"] == parking_id and f"[załącznik: {map_name}]" in out
 
 
 @pytest.mark.req("UC-02", "FR-13")
-@pytest.mark.xfail(reason="PARKING_MAPS nie zawiera P_SKS – po rezerwacji na SKS bot nie wysyła mapy (FR-13)", strict=False)
 def test_uc02_map_for_sks(chat, db):
     out = chat.say(f"zarezerwuj miejsce {fmt(SAT)} od 10:00 do 12:00 na sks")
-    assert db.reservations()[0]["parking_id"] == "P_SKS" and "[załącznik" in out
+    assert db.reservations()[0]["parking_id"] == "P_SKS" and "[załącznik: SKS.png]" in out
 
 
 # ======================================================================= UC-03 gość
@@ -306,27 +306,32 @@ def test_uc04_student_weekday_morning_only_polinka(make_chat, db, one_spot_each)
 
 @pytest.mark.req("UC-04", "FR-11")
 def test_uc04_student_weekday_afternoon_order(make_chat, db, one_spot_each):
-    assert _fill_sequence(make_chat, db, "student", WED, "15:00", 4) == ["P_Pol", "P_D20D21", "P_HW", None]
+    assert _fill_sequence(make_chat, db, "student", WED, "15:00", 2) == ["P_Pol", None]
+
+
+@pytest.mark.req("UC-04", "FR-11")
+def test_uc04_student_weekday_evening_order(make_chat, db, one_spot_each):
+    assert _fill_sequence(make_chat, db, "student", WED, "17:00", 3) == ["P_Pol", "P_HW", None]
 
 
 @pytest.mark.req("UC-04", "FR-11")
 def test_uc04_student_weekend_order(make_chat, db, one_spot_each):
-    assert _fill_sequence(make_chat, db, "student", SAT, "10:00", 5) == ["P_Pol", "P_SKS", "P_D20D21", "P_HW", None]
+    assert _fill_sequence(make_chat, db, "student", SAT, "10:00", 4) == ["P_Pol", "P_SKS", "P_HW", None]
 
 
 @pytest.mark.req("UC-04", "FR-11")
 def test_uc04_staff_weekday_order(make_chat, db, one_spot_each):
-    assert _fill_sequence(make_chat, db, "staff", WED, "10:00", 4) == ["P_D20D21", "P_HW", "P_Pol", None]
+    assert _fill_sequence(make_chat, db, "staff", WED, "10:00", 3) == ["P_D20D21", "P_HW", None]
 
 
 @pytest.mark.req("UC-04", "FR-11")
 def test_uc04_staff_weekend_order(make_chat, db, one_spot_each):
-    assert _fill_sequence(make_chat, db, "staff", SAT, "10:00", 5) == ["P_D20D21", "P_HW", "P_SKS", "P_Pol", None]
+    assert _fill_sequence(make_chat, db, "staff", SAT, "10:00", 4) == ["P_D20D21", "P_HW", "P_SKS", None]
 
 
 @pytest.mark.req("UC-04", "FR-11")
 def test_uc04_user_is_told_which_parking_was_assigned(chat):
-    assert "Polink" in chat.say(reserve_text(WED))
+    assert "Parking przy Polince" in chat.say(reserve_text(WED))
 
 
 # ======================================================================= UC-05 lista
@@ -476,13 +481,13 @@ def test_uc08_availability_counts_existing_reservations(chat, db):
 
 @pytest.mark.req("UC-08", "FR-20")
 def test_uc08_without_hours_uses_full_opening_hours(chat):
-    assert "06:00–22:30" in chat.say(f"ile miejsc jest wolnych {fmt(SAT)}")
+    assert "05:30–22:30" in chat.say(f"ile miejsc jest wolnych {fmt(SAT)}")
 
 
 @pytest.mark.req("UC-08", "FR-20", "SYS-06")
 def test_uc08_weekend_all_parkings_open_for_student(chat):
     out = chat.say(f"jakie miejsca są wolne {fmt(SAT)} od 10:00 do 12:00")
-    assert "🔒" not in out and out.count("✅") == 4
+    assert out.count("🔒") == 1 and out.count("✅") == 3
 
 
 @pytest.mark.req("UC-08", "FR-20")
@@ -537,7 +542,7 @@ def test_uc10_rules_are_returned(chat):
 
 @pytest.mark.req("UC-10", "FR-22", "FR-18")
 @pytest.mark.xfail(reason="Treść komunikatu 'zasady' jest zmyślona (maks. 3 rezerwacje, anulowanie do 30 min) i jest sprzeczna z "
-                          "regułami z kodu i pracy (3 godziny; godziny 06:00–22:30; reguły dostępu)", strict=False)
+                          "regułami z kodu i pracy (3 godziny; godziny 05:30–22:30; reguły dostępu)", strict=False)
 def test_uc10_rules_match_implemented_rules(chat):
     out = chat.say("zasady")
     assert "30 minut" not in out and "maksymalnie 3" not in out and "3 godzin" in out and "22:30" in out

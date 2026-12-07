@@ -95,7 +95,7 @@ def parse(text: str, reference_date: date | None = None) -> Intent | None:
 
         params = {
             "date": (_get_date_offset(text_lower, ref_date), 0.9),
-            "time_start": (start_time or "06:00", 0.9),
+            "time_start": (start_time or "05:30", 0.9),
             "time_end": (end_time or "22:30", 0.9),
         }
         if parking_id:
@@ -301,7 +301,11 @@ def _get_weekday(text: str) -> int | None:
 
 
 def _get_parking_id(text: str) -> str | None:
-    if "pasaż" in text or "pasaz" in text or "pasażu" in text or "pasazu" in text:
+    if re.search(r"\bc\s*-?\s*13\b", text) or "polinka" in text or "pol" in text:
+        return "P_Pol"
+    elif re.search(r"\bc\s*-?\s*18\b", text):
+        return "P_SKS"
+    elif "pasaż" in text or "pasaz" in text or "pasażu" in text or "pasazu" in text:
         return "P_D20D21"
     elif "hoene" in text or "wrońskiego" in text or "wronskiego" in text or "hw" in text:
         return "P_HW"
@@ -309,8 +313,6 @@ def _get_parking_id(text: str) -> str | None:
         return "P_SKS"
     elif "d-20" in text or "d20" in text or "d-21" in text or "d21" in text:
         return "P_D20D21"
-    elif "polinka" in text or "pol" in text:
-        return "P_Pol"
     return None
 
 def _get_times(text: str) -> tuple[str | None, str | None]:

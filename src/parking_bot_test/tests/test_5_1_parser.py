@@ -127,8 +127,12 @@ def test_missing_times_have_zero_confidence():
     ("zarezerwuj miejsce jutro 10-12 przy polince", "P_Pol"),
     ("zarezerwuj miejsce jutro 10-12 na hoene-wrońskiego", "P_HW"),
     ("zarezerwuj miejsce jutro 10-12 na sks", "P_SKS"),
+    ("zarezerwuj miejsce jutro 10-12 przy C18", "P_SKS"),
+    ("zarezerwuj miejsce jutro 10-12 przy C-18", "P_SKS"),
     ("zarezerwuj miejsce jutro 10-12 przy d-20", "P_D20D21"),
     ("zarezerwuj miejsce jutro 10-12 przy pasażu", "P_D20D21"),
+    ("zarezerwuj miejsce jutro 10-12 przy C13", "P_Pol"),
+    ("zarezerwuj miejsce jutro 10-12 przy C-13", "P_Pol"),
 ])
 def test_parking_extraction(text, parking):
     assert val(prs.parse(text, REF), "parking_id") == parking
@@ -191,7 +195,7 @@ def test_prediction_params():
 @pytest.mark.req("FR-20")
 def test_show_available_defaults_to_full_opening_hours():
     p = prs.parse("jakie miejsca są wolne jutro", REF).params
-    assert (p["time_start"][0], p["time_end"][0]) == ("06:00", "22:30")
+    assert (p["time_start"][0], p["time_end"][0]) == ("05:30", "22:30")
 
 
 # ---------------------------------------------------------------- potwierdzanie / przerywanie (FR-19)

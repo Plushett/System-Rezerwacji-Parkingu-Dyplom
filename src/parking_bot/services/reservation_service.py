@@ -35,7 +35,7 @@ class ReservationService:
         self.logger = logger
 
     def validate_parking_hours(self, start: datetime, end: datetime) -> bool:
-        """Sprawdza, czy rezerwacja mieści się w godzinach 06:00 - 22:30 czasu lokalnego."""
+        """Sprawdza, czy rezerwacja mieści się w godzinach 05:30 - 22:30 czasu lokalnego."""
         # Normalize both timestamps to Warsaw time.
         if start.tzinfo is None:
             start = start.replace(tzinfo=PL_TZ)
@@ -47,7 +47,7 @@ class ReservationService:
         else:
             end = end.astimezone(PL_TZ)
 
-        work_start = time(6, 0)
+        work_start = time(5, 30)
         work_end = time(22, 30)
 
         if not (work_start <= start.time() <= work_end):
@@ -64,18 +64,18 @@ class ReservationService:
         else:
             start_time = start_time.astimezone(PL_TZ)
 
+        is_student = user_group == "student"
+        is_weekend = start_time.weekday() >= 5
+
+        if parking_id == "P_Pol":
+            return is_student
+        if parking_id in ("P_D20D21", "P_Pas"):
+            return not is_student
+        if parking_id == "P_HW":
+            return not is_student or is_weekend or start_time.time() >= time(17, 0)
         if parking_id == "P_SKS":
-            return start_time.weekday() >= 5
-
-        if (
-            user_group == "student"
-            and parking_id in ["P_HW", "P_Pas", "P_D20D21"]
-            and start_time.weekday() < 5
-            and start_time.time() < time(14, 30)
-        ):
-            return False
-
-        return True
+            return is_weekend
+        return False
 
     def validate_reservation_start(self, start: datetime) -> None:
         if start.tzinfo is None:
@@ -136,7 +136,11 @@ class ReservationService:
             p_id = parking["parking_id"]
             p_name = parking["parking_name"]
 
-            if not self.validate_user_parking_access(user_group, p_id, start_dt):
+            end_dt = datetime.combine(date, time_end)
+            if (
+                not self.validate_parking_hours(start_dt, end_dt)
+                or not self.validate_user_parking_access(user_group, p_id, start_dt)
+            ):
                 results.append({
                     "parking_id": p_id,
                     "parking_name": p_name,
@@ -282,7 +286,7 @@ class ReservationService:
         self.validate_reservation_start(start)
 
         if not self.validate_parking_hours(start, end):
-            raise ValueError("Rezerwacja jest możliwa wyłącznie w godzinach pracy parkingów: 06:00 – 22:30.")
+            raise ValueError("Rezerwacja jest możliwa wyłącznie w godzinach pracy parkingów: 05:30 – 22:30.")
 
         if not self.validate_user_parking_access(user_group, parking_id, start):
             raise PermissionError("Brak uprawnień do rezerwacji miejsca na tym parkingu dla Twojej grupy użytkowników w podanych godzinach.")
@@ -486,7 +490,7 @@ class ReservationService:
                 raise ValueError("Godzina zakończenia musi być późniejsza niż godzina rozpoczęcia.")
             if not self.validate_parking_hours(new_start, new_end):
                 raise ValueError(
-                    "Rezerwacja jest możliwa wyłącznie w godzinach pracy parkingów: 06:00 – 22:30."
+                    "Rezerwacja jest możliwa wyłącznie w godzinach pracy parkingów: 05:30 – 22:30."
                 )
 
             parking_id = reservation.get("parking_id")

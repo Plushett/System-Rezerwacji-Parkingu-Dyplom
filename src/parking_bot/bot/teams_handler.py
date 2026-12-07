@@ -46,12 +46,16 @@ PARKING_MAPS = {
         "https://mhcldgrgctttvhaqcrue.supabase.co/storage/v1/object/public/parking-maps/D20D21.png",
     ),
     "P_HW": (
-        "Wronskiego.png",
-        "https://mhcldgrgctttvhaqcrue.supabase.co/storage/v1/object/public/parking-maps/Wronskiego.png",
+        "HW.png",
+        "https://mhcldgrgctttvhaqcrue.supabase.co/storage/v1/object/public/parking-maps/HW.png",
     ),
     "P_Pol": (
-        "Polinka.png",
-        "https://mhcldgrgctttvhaqcrue.supabase.co/storage/v1/object/public/parking-maps/Polinka.png",
+        "C13.png",
+        "https://mhcldgrgctttvhaqcrue.supabase.co/storage/v1/object/public/parking-maps/C13.png",
+    ),
+    "P_SKS": (
+        "SKS.png",
+        "https://mhcldgrgctttvhaqcrue.supabase.co/storage/v1/object/public/parking-maps/SKS.png",
     ),
 }
 
@@ -71,16 +75,17 @@ EDIT_DETAILS_QUESTION = (
 def _role_parking_schedule(role: str) -> str:
     if role == "student":
         return (
-            "🅿️ **Parkingi dostępne dla studentów:**\n"
-            "• Polinka — codziennie 06:00–22:30.\n"
-            "• D-20/D-21 (także parking przy pasażu) i Hoene-Wrońskiego — "
-            "w dni robocze od 14:30 do 22:30, w weekendy 06:00–22:30.\n"
-            "• SKS — tylko w weekendy, 06:00–22:30."
+            "🅿️ **Parkingi dostępne dla studentów:**\n\n"
+            "• C13 (Polinka) — codziennie 05:30–22:30.\n\n"
+            "• D-20/D-21 — brak dostępu.\n\n"
+            "• Hoene-Wrońskiego — w dni robocze 17:00–22:30, w weekendy 05:30–22:30.\n\n"
+            "• C18 (SKS) — tylko w weekendy, 05:30–22:30.\n"
         )
     return (
-        "🅿️ **Parkingi dostępne dla doktorantów i pracowników:**\n"
-        "• Wszystkie parkingi poza SKS — codziennie 06:00–22:30.\n"
-        "• SKS — tylko w weekendy, 06:00–22:30."
+        "🅿️ **Parkingi dostępne dla doktorantów i pracowników:**\n\n"
+        "• C13 (Polinka) — brak dostępu.\n\n"
+        "• D-20/D-21 i Hoene-Wrońskiego — codziennie 05:30–22:30.\n\n"
+        "• C18 (SKS) — tylko w weekendy, 05:30–22:30.\n"
     )
 
 
@@ -685,11 +690,12 @@ class TeamsMessageHandler:
     async def _handle_show_rules(self, turn_context: TurnContext, user_id: str) -> None:
         rules_text = (
             "📜 **Zasady rezerwacji miejsc:**\n\n"
-            "1. Rezerwacja obejmuje cztery parkingi - przy Polince, przy ul. Hoene-Wrońskiego, przy budynkach D20/D21 oraz przy SKS.\n"
-            "2. Parkingi działają między godzinami 6:00 a 22:30. \n"
-            "3. W tygodniu, dla studentów dostępny jest cały dzień parking przy Polince, oraz parkingu przy ul. Hoene-Wrońskiego i budynkach D20/D21 po godzinie 14:30\n"
-            "4. Dla doktorantów i pracowników w tygodniu dostępne są wszystkie trzy parkingi, jednak przy rezerwacji priorytet mają parkingu przy ul. Hoene-Wrońskiego i budynkach D20/D21, przeznaczone dla tej grupy.\n"
-            "5. W weekend dodatkowo dostępny jest parking przy SKS (bud. C-18) w godzinach 6:00 - 22:30.\n"
+            "1. C13 to alias parkingu przy Polince, a C18 to alias parkingu SKS.\n"
+            "2. Godziny otwarcia parkingów: 05:30–22:30.\n"
+            "3. Studenci mają dostęp do C13 (Polinka) codziennie. Parking Hoene-Wrońskiego jest dla nich dostępny "
+            "w dni robocze od 17:00, a w weekendy przez cały czas otwarcia. Nie mają dostępu do D20/D21.\n"
+            "4. Doktoranci i pracownicy mają dostęp do D20/D21 i Hoene-Wrońskiego codziennie, ale nie do C13 (Polinki).\n"
+            "5. C18 (SKS) jest dostępny dla studentów, doktorantów i pracowników tylko w weekendy.\n"
             "6. Zarezerwować, anulować rezerwację oraz edytować rezerwację można najpóźniej trzy godziny przed planowanym przyjazdem.\n\n"
             "Życzymy udanych rezerwacji! 🅿️"
         )
@@ -983,15 +989,15 @@ class TeamsMessageHandler:
             parking_ids = [requested_parking_id]
         elif user_group == "student":
             if time_start.weekday() >= 5:
-                parking_ids = ["P_Pol", "P_SKS", "P_D20D21", "P_HW"]
-            elif time_start.time() >= time(14, 30):
-                parking_ids = ["P_Pol", "P_D20D21", "P_HW"]
+                parking_ids = ["P_Pol", "P_SKS", "P_HW"]
+            elif time_start.time() >= time(17, 0):
+                parking_ids = ["P_Pol", "P_HW"]
             else:
                 parking_ids = ["P_Pol"]
         elif time_start.weekday() >= 5:
-            parking_ids = ["P_D20D21", "P_HW", "P_SKS", "P_Pol"]
+            parking_ids = ["P_D20D21", "P_HW", "P_SKS"]
         else:
-            parking_ids = ["P_D20D21", "P_HW", "P_Pol"]
+            parking_ids = ["P_D20D21", "P_HW"]
 
         is_guest = params.get("is_guest", False)
         guest_name = params.get("guest_name")

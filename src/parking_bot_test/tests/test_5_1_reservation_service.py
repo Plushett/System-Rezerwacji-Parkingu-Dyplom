@@ -34,8 +34,8 @@ def book(svc, user="u1", email="u1@student.pwr.edu.pl", day=WED, start="10:00", 
 # ============================================================ godziny pracy (FR-08)
 @pytest.mark.req("FR-08", "SYS-06")
 @pytest.mark.parametrize("start,end,ok", [
-    ("06:00", "08:00", True), ("05:59", "08:00", False), ("20:00", "22:30", True),
-    ("20:00", "22:31", False), ("22:00", "23:00", False), ("06:00", "22:30", True),
+    ("05:30", "08:00", True), ("05:29", "08:00", False), ("20:00", "22:30", True),
+    ("20:00", "22:31", False), ("22:00", "23:00", False), ("05:30", "22:30", True),
 ])
 def test_parking_hours(svc, start, end, ok):
     assert svc.validate_parking_hours(dt(WED, start), dt(WED, end)) is ok
@@ -44,10 +44,10 @@ def test_parking_hours(svc, start, end, ok):
 @pytest.mark.req("FR-08")
 def test_parking_hours_are_checked_in_warsaw_time(svc):
     from datetime import timezone
-    # 05:00 UTC to 06:00 (zima) / 07:00 (lato) w Warszawie → w zimie na granicy dozwolonego
-    assert svc.validate_parking_hours(datetime(2026, 12, 2, 5, 0, tzinfo=timezone.utc),
+    # 04:30 UTC is 05:30 in Warsaw during winter.
+    assert svc.validate_parking_hours(datetime(2026, 12, 2, 4, 30, tzinfo=timezone.utc),
                                       datetime(2026, 12, 2, 7, 0, tzinfo=timezone.utc)) is True
-    assert svc.validate_parking_hours(datetime(2026, 12, 2, 4, 59, tzinfo=timezone.utc),
+    assert svc.validate_parking_hours(datetime(2026, 12, 2, 4, 29, tzinfo=timezone.utc),
                                       datetime(2026, 12, 2, 7, 0, tzinfo=timezone.utc)) is False
 
 
@@ -68,19 +68,20 @@ def test_out_of_hours_reservation_rejected_and_not_stored(svc, db, clock):
 # ============================================================ reguły dostępu (SYS-06, tabela 2.10)
 @pytest.mark.req("SYS-06")
 @pytest.mark.parametrize("group,parking,day,start,allowed", [
-    ("student", "P_Pol", WED, "07:00", True),
+    ("student", "P_Pol", WED, "05:30", True),
+    ("staff", "P_Pol", WED, "07:00", False),
     ("student", "P_HW", WED, "10:00", False),
-    ("student", "P_HW", WED, "14:29", False),
-    ("student", "P_HW", WED, "14:30", True),
+    ("student", "P_HW", WED, "16:59", False),
+    ("student", "P_HW", WED, "17:00", True),
     ("student", "P_D20D21", WED, "09:00", False),
-    ("student", "P_D20D21", SAT, "09:00", True),
+    ("student", "P_D20D21", SAT, "09:00", False),
     ("student", "P_SKS", WED, "15:00", False),
     ("student", "P_SKS", SAT, "09:00", True),
     ("student", "P_SKS", SUN, "09:00", True),
+    ("staff", "P_SKS", WED, "07:00", False),
+    ("phd", "P_SKS", SAT, "05:30", True),
     ("phd", "P_HW", WED, "07:00", True),
     ("staff", "P_D20D21", WED, "07:00", True),
-    ("staff", "P_SKS", WED, "07:00", False),
-    ("staff", "P_SKS", SAT, "07:00", True),
 ])
 def test_access_rules(svc, group, parking, day, start, allowed):
     assert svc.validate_user_parking_access(group, parking, dt(day, start)) is allowed
@@ -358,6 +359,15 @@ def test_availability_marks_forbidden_parkings_for_students(svc, db, clock):
     staff = {p["parking_id"]: p for p in svc.get_all_parkings_availability(
         dt(WED, "00:00").date(), dt(WED, "10:00").time(), dt(WED, "12:00").time(), user_group="staff")}
     assert not staff["P_HW"]["access_denied"] and staff["P_SKS"]["access_denied"]
+
+
+@pytest.mark.req("FR-20", "SYS-06")
+def test_availability_marks_parkings_closed_outside_opening_hours(svc, db, clock):
+    result = svc.get_all_parkings_availability(
+        dt(WED, "00:00").date(), dt(WED, "05:00").time(), dt(WED, "06:00").time(),
+        user_group="student",
+    )
+    assert all(parking["access_denied"] for parking in result)
 
 
 # ============================================================ lista rezerwacji (FR-15)
